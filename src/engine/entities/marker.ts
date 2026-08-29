@@ -262,18 +262,24 @@ export class EntityMarker {
   }
 
   /**
-   * Where this entity actually is, for the cut test — which for a member of a
-   * pile is not where its chip is parked.
+   * The lamp's own place, for a marker parked on a pile. Null when it is not on
+   * one, or when the pile remembers nothing.
    *
    * Joining a pile moves the anchor to the pile's spot, and a pile is normally
    * parked clear of the building, on the ground, whatever storey its lamps are
-   * on. Testing *that* point against an isolated storey's slice cut away every
-   * pile the moment anything above the ground floor was shown. The home is the
-   * lamp's own place, which is what the cut is asking about.
+   * on. Testing only *that* point against an isolated storey's slice cut away
+   * every pile the moment anything above the ground floor was shown.
+   *
+   * Both points are tested, and either one surviving is enough. Asking about
+   * the home alone would have been the cleaner rule and the wrong trade: a
+   * `stackFrom` that is stale or was never written points somewhere arbitrary,
+   * and a marker that used to be on screen would vanish. Which storey a marker
+   * belongs to is the level filter's question anyway; the cut is only there to
+   * catch one whose room has been sliced away underneath it.
    */
-  get clipProbe(): THREE.Vector3 {
+  get homeProbe(): THREE.Vector3 | null {
     const from = this.placedEntity.stackFrom;
-    if (!from) return this.object.position;
+    if (!from) return null;
     // `object.position` already carries the exploded view's lift; the home is
     // stated relative to the anchor, so adding it keeps the lift.
     return _probe.copy(this.object.position).add(_home.set(from[0], from[1], from[2]));

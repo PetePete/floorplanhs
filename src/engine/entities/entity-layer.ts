@@ -1068,7 +1068,10 @@ export class EntityLayer implements IEntityLayer {
       // the renderer, otherwise a pill would be sliced in half. But an entity
       // whose room has been cut away must not keep floating in the void, so we
       // test its anchor against the active cut planes by hand.
-      marker.setLevelVisible(levelVisible && !isClipped(marker.clipProbe, planes));
+      const home = marker.homeProbe;
+      const cutAway =
+        isClipped(marker.worldPosition, planes) && (!home || isClipped(home, planes));
+      marker.setLevelVisible(levelVisible && !cutAway);
       marker.setLayerVisible(this.markersVisible);
     }
   }
