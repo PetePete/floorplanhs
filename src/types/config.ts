@@ -468,6 +468,20 @@ export interface UiConfig {
   /** Vertical zoom control under the orientation cube. */
   showZoomSlider?: boolean;
   /**
+   * Say so, in the corner, when something on the plan changes state — whoever
+   * changed it. A wall switch, an automation and the card's own toggle all
+   * reach Home Assistant the same way, so all three are reported the same way.
+   *
+   * On a card with room this is a panel keeping the last
+   * `notificationLimit` changes; on a phone-sized one each change is a toast
+   * that leaves again, because nothing may sit permanently on a screen that is
+   * mostly floorplan. Readings are left out either way — a thermometer ticking
+   * 21.4 -> 21.5 is not news.
+   */
+  showNotifications?: boolean;
+  /** How many changes the panel keeps. Ignored by the toasts on a phone. */
+  notificationLimit?: number;
+  /**
    * Drop an entity where it was dropped (default), or move it to the height the
    * fixture would really sit at — a light to the ceiling, a switch to 1.10 m.
    * The smart version saves work once you know it is coming and is baffling
@@ -622,6 +636,9 @@ export const DEFAULT_UI_CONFIG: Required<UiConfig> = {
   showSectionControls: false,
   showFps: false,
   showZoomSlider: true,
+  showNotifications: true,
+  // Five lines is a glance. Ten is a logbook, and there is a card for that.
+  notificationLimit: 5,
   markersThroughWalls: false,
   levelPresets: true,
   showViewCube: true,

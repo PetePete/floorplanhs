@@ -120,6 +120,13 @@ const EN = {
     'A stack groups these markers on screen. Each of them keeps its own room and settings — tap a row to edit one.',
 
   /* ---------------------------------------------------------------- state */
+  /* -------------------------------------------------------- notifications */
+  'ui.notify.title': 'Activity',
+  'ui.notify.collapse': 'Hide activity',
+  'ui.notify.expand': 'Show activity',
+  'ui.notify.clear': 'Clear',
+  'ui.notify.change': '{name}: {from} → {to}',
+
   'ui.state.on': 'On',
   'ui.state.off': 'Off',
   'ui.state.unavailable': 'Unavailable',
@@ -239,6 +246,12 @@ const DE: Table = {
   'ui.stack.move_down': 'Nach unten',
   'ui.stack.note':
     'Ein Stapel gruppiert diese Marker auf dem Bildschirm. Jeder behält seinen eigenen Raum und seine Einstellungen — für einen einzelnen auf seine Zeile tippen.',
+
+  'ui.notify.title': 'Aktivität',
+  'ui.notify.collapse': 'Aktivität ausblenden',
+  'ui.notify.expand': 'Aktivität einblenden',
+  'ui.notify.clear': 'Leeren',
+  'ui.notify.change': '{name}: {from} → {to}',
 
   'ui.state.on': 'An',
   'ui.state.off': 'Aus',

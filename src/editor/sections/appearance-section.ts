@@ -144,6 +144,29 @@ export function renderAppearanceSection(ctx: EditorContext): TemplateResult {
         onChange: (v) => patchUi(ctx, { showSectionControls: v }, true),
       })}
       ${switchRow({
+        label: ctx.t('editor.show_notifications', 'State change notifications'),
+        checked: ui.showNotifications ?? du.showNotifications,
+        helper: ctx.t(
+          'editor.show_notifications_help',
+          'Report it in the corner when a placed entity changes, whoever changed it. A panel on a wide card, a toast on a phone.',
+        ),
+        onChange: (v) => patchUi(ctx, { showNotifications: v }, true),
+      })}
+      ${ui.showNotifications ?? du.showNotifications
+        ? numberField({
+            label: ctx.t('editor.notification_limit', 'Notifications kept'),
+            value: ui.notificationLimit ?? du.notificationLimit,
+            min: 1,
+            max: 20,
+            step: 1,
+            helper: ctx.t(
+              'editor.notification_limit_help',
+              'How many the panel keeps. A phone shows the newest few and lets them go.',
+            ),
+            onChange: (v) => patchUi(ctx, { notificationLimit: v }, true),
+          })
+        : ''}
+      ${switchRow({
         label: ctx.t('editor.show_fps', 'FPS counter'),
         checked: ui.showFps ?? du.showFps,
         helper: ctx.t('editor.show_fps_help', 'Diagnostics only.'),

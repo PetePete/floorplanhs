@@ -47,6 +47,12 @@ import {
   type LovelaceHost,
 } from '@/ha/lovelace-store';
 import { localize } from '@/ha/localize';
+import {
+  collectStateChanges,
+  MAX_NOTIFICATION_LIMIT,
+  NOTIFICATION_LIMIT,
+  type StateChange,
+} from '@/ha/notifications';
 import { domainOf, getEntityName, suggestPlacementLevel } from '@/ha/registry';
 import { readTheme } from '@/ha/theme';
 import { toYaml } from '@/editor/yaml-preview';
@@ -67,8 +73,8 @@ import {
 } from '@/types/config';
 import { DEFAULT_CAMERA_CONFIG, DEFAULT_TOUR_CONFIG } from '@/types/config';
 import type { HomeAssistant, LovelaceCard } from '@/types/hass';
-import { fireEvent } from '@/util/events';
-import { vRound } from '@/util/math';
+import { fireEvent, showMoreInfo } from '@/util/events';
+import { clamp, vRound } from '@/util/math';
 
 import type { CardError } from '@/ui/error-panel';
 import { recallView, rememberView } from '@/card/view-memory';
@@ -85,6 +91,7 @@ import {
 } from '@/card/chrome-rules';
 import { ancestorsAcrossShadow } from '@/util/dom-chain';
 import type { Fp3dHud } from '@/ui/hud';
+import type { Fp3dNotificationFeed } from '@/ui/notification-feed';
 import type { UiSize } from '@/ui/base-element';
 import type { ToolbarAction } from '@/ui/toolbar';
 
@@ -99,6 +106,7 @@ import '@/ui/entity-palette';
 import '@/ui/entity-inspector';
 import '@/ui/stack-inspector';
 import '@/ui/hud';
+import '@/ui/notification-feed';
 
 /** MIME type the palette writes into `dataTransfer`. Mirrors HA's own picker. */
 export const ENTITY_DRAG_MIME = 'application/x-ha-entity';
@@ -252,6 +260,7 @@ export class Floorplan3dCard extends LitElement implements LovelaceCard {
   @query('.canvas-host') private canvasHost?: HTMLDivElement;
   @query('.card') private cardRoot?: HTMLDivElement;
   @query('fp3d-hud') private hud?: Fp3dHud;
+  @query('fp3d-notification-feed') private notifications?: Fp3dNotificationFeed;
 
   /* -------------------------------------------------------------- internals */
 
@@ -288,6 +297,8 @@ export class Floorplan3dCard extends LitElement implements LovelaceCard {
   private tourMoveTimer: ReturnType<typeof setTimeout> | null = null;
   /** True while a tour-initiated flight is in progress; see onUserCameraInput. */
   private tourMoving = false;
+  /** Changes that happened before the chrome existed; see `noteStateChanges`. */
+  private pendingNotices: StateChange[] = [];
 
   /* -------------------------------------------------- Lovelace card contract */
 
@@ -355,6 +366,7 @@ export class Floorplan3dCard extends LitElement implements LovelaceCard {
 
     this.viewer?.updateHass(hass);
     this.forwardHass(hass);
+    this.noteStateChanges(previous, hass);
 
     if (!previous || previous.themes !== hass.themes || previous.selectedTheme !== hass.selectedTheme) {
       this.applyTheme();
@@ -517,6 +529,7 @@ export class Floorplan3dCard extends LitElement implements LovelaceCard {
       void this.mountViewer();
     }
     if (this._hass) this.forwardHass(this._hass);
+    this.flushNotices();
   }
 
   /**
@@ -1471,6 +1484,49 @@ export class Floorplan3dCard extends LitElement implements LovelaceCard {
     void handleAction(this, hass, { entity: entityId, ...(item ?? {}) }, 'tap');
   }
 
+  /* ---------------------------------------------------------- notifications */
+
+  /**
+   * Tell the corner what the house just did.
+   *
+   * Runs on every push Home Assistant makes — which is why it is an identity
+   * compare over the entities this card was given and nothing more; see
+   * `collectStateChanges`. Deliberately blind to who made the change: a wall
+   * switch, an automation and the card's own toggle all arrive here as the same
+   * new state object, and all three are worth the same line.
+   */
+  private noteStateChanges(previous: HomeAssistant | undefined, next: HomeAssistant): void {
+    const config = this.config;
+    if (!config || config.ui?.showNotifications === false) return;
+
+    const changes = collectStateChanges(previous, next, config.entities ?? [], config.shortcuts ?? []);
+    if (changes.length === 0) return;
+
+    const feed = this.notifications;
+    if (feed) {
+      feed.push(changes);
+      return;
+    }
+    // The feed is part of the chrome, and the chrome only exists once the model
+    // is up. A light switched while the house is still loading is still news,
+    // so it waits here for `flushNotices`.
+    this.pendingNotices = [...this.pendingNotices, ...changes].slice(-this.notificationLimit);
+  }
+
+  private flushNotices(): void {
+    if (this.pendingNotices.length === 0) return;
+    const feed = this.notifications;
+    if (!feed) return;
+    const pending = this.pendingNotices;
+    this.pendingNotices = [];
+    feed.push(pending);
+  }
+
+  private get notificationLimit(): number {
+    const limit = this.config?.ui?.notificationLimit ?? NOTIFICATION_LIMIT;
+    return Math.round(clamp(limit, 1, MAX_NOTIFICATION_LIMIT));
+  }
+
   private t(key: string, fallback: string, params?: Record<string, string | number>): string {
     return localize(this._hass, key, fallback, params);
   }
@@ -2381,6 +2437,18 @@ export class Floorplan3dCard extends LitElement implements LovelaceCard {
             : nothing}
         </div>
         ${this.renderRightSheet(selected)}
+        ${config?.ui?.showNotifications !== false
+          ? html`<div class="at-notify">
+              <fp3d-notification-feed
+                data-hass
+                .dark=${this.dark}
+                .size=${this.layout}
+                .limit=${this.notificationLimit}
+                @fp3d-notification-open=${(event: CustomEvent<{ entityId: string }>) =>
+                  showMoreInfo(this, event.detail.entityId)}
+              ></fp3d-notification-feed>
+            </div>`
+          : nothing}
         <div class="at-hud">
           <fp3d-hud
             data-hass

@@ -528,11 +528,32 @@ ui:
   showPresetBar: false
   showSectionControls: true
   showFps: false
+  showNotifications: true
+  notificationLimit: 5
   theme: auto
   height: 560px
   aspectRatio: ""
 ```
 
+- `showNotifications` reports it in the bottom-right corner when an entity on
+  this card changes state — no matter who changed it. The card's own toggle, a
+  wall switch, an automation and a voice assistant all reach Home Assistant the
+  same way, so the card treats them all the same way.
+
+  On a card with room it is a panel keeping the last `notificationLimit`
+  changes (5 by default, 20 at most), newest on top, with the time each one
+  happened; tap a line to open the entity, the chevron to fold the panel down
+  to a chip, the cross to empty it. On a phone-sized card the same change is a
+  toast that leaves again after a few seconds — a screen that is mostly
+  floorplan has nothing to spare for a standing panel.
+
+  Two things are deliberately left out. Readings: a thermometer going from
+  21.4 °C to 21.5 °C is not news, and three of them would fill the panel inside
+  a minute. And anything whose state was `unknown` a moment ago, which is Home
+  Assistant starting up rather than the house doing something. A dimmer sliding
+  from 10 % to 80 % is one line too, not thirty: the state is still `on`, and
+  only a change of state counts. One line per entity, so a flapping switch
+  cannot push the rest of the house off the panel.
 - `height` accepts any CSS length and is ignored in panel mode.
 - `aspectRatio` (`16:9`, `4:3`, …) overrides `height` when set — better for
   responsive dashboards viewed on both phone and desktop.

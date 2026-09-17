@@ -850,6 +850,25 @@ export const cardStyles = css`
     align-self: end;
     min-width: 0;
   }
+
+  /*
+   * What just happened, in the corner nothing else claims.
+   *
+   * The bottom row rather than the right column: the column is where the
+   * inspector and the section panel stretch to full height, and two things in
+   * one grid area means one of them is drawn on top of the other. The row
+   * sizes to its content, so a five-line panel shortens the side sheets
+   * instead of covering
+   * them — and on a narrow card it sits below the bottom sheet rather than
+   * over the part of the plan you are reading.
+   */
+  .at-notify {
+    grid-area: bottom;
+    justify-self: end;
+    align-self: end;
+    min-width: 0;
+    max-width: 100%;
+  }
   /* A card with a title keeps the corner for it, and the rail starts below. */
   .chrome.has-title .at-left {
     grid-row: 2;

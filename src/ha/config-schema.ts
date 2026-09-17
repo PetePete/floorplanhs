@@ -40,6 +40,7 @@ import {
   type UiConfig,
   type Vec3,
 } from '@/types/config';
+import { MAX_NOTIFICATION_LIMIT } from '@/ha/notifications';
 import type { HomeAssistant } from '@/types/hass';
 import { parseCssColor } from '@/util/color';
 import { slugify, vRound } from '@/util/math';
@@ -891,6 +892,8 @@ const UI_ALIASES: Record<string, string> = {
   show_ceilings: 'showCeilings',
   explode_duration: 'explodeDuration',
   show_zoom_slider: 'showZoomSlider',
+  show_notifications: 'showNotifications',
+  notification_limit: 'notificationLimit',
   level_presets: 'levelPresets',
   markers_through_walls: 'markersThroughWalls',
   author_tools: 'authorTools',
@@ -916,6 +919,11 @@ function readUi(raw: unknown, path: string): UiConfig {
   assign('showFps', readBoolean(obj, 'showFps', path));
   assign('showViewCube', readBoolean(obj, 'showViewCube', path));
   assign('showZoomSlider', readBoolean(obj, 'showZoomSlider', path));
+  assign('showNotifications', readBoolean(obj, 'showNotifications', path));
+  assign(
+    'notificationLimit',
+    readNumber(obj, 'notificationLimit', path, { min: 1, max: MAX_NOTIFICATION_LIMIT }),
+  );
   assign('levelPresets', readBoolean(obj, 'levelPresets', path));
   assign('markersThroughWalls', readBoolean(obj, 'markersThroughWalls', path));
   assign('authorTools', readEnum(obj, 'authorTools', path, ['auto', 'never', 'always'] as const));
