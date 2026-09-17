@@ -48,9 +48,9 @@ import {
 } from '@/ha/lovelace-store';
 import { localize } from '@/ha/localize';
 import {
-  collectStateChanges,
   MAX_NOTIFICATION_LIMIT,
   NOTIFICATION_LIMIT,
+  StateWatcher,
   type StateChange,
 } from '@/ha/notifications';
 import { domainOf, getEntityName, suggestPlacementLevel } from '@/ha/registry';
@@ -299,6 +299,8 @@ export class Floorplan3dCard extends LitElement implements LovelaceCard {
   private tourMoving = false;
   /** Changes that happened before the chrome existed; see `noteStateChanges`. */
   private pendingNotices: StateChange[] = [];
+  /** Remembers what each watched entity was last seen doing. */
+  private readonly watcher = new StateWatcher();
 
   /* -------------------------------------------------- Lovelace card contract */
 
@@ -366,7 +368,7 @@ export class Floorplan3dCard extends LitElement implements LovelaceCard {
 
     this.viewer?.updateHass(hass);
     this.forwardHass(hass);
-    this.noteStateChanges(previous, hass);
+    this.noteStateChanges(hass);
 
     if (!previous || previous.themes !== hass.themes || previous.selectedTheme !== hass.selectedTheme) {
       this.applyTheme();
@@ -1489,17 +1491,17 @@ export class Floorplan3dCard extends LitElement implements LovelaceCard {
   /**
    * Tell the corner what the house just did.
    *
-   * Runs on every push Home Assistant makes — which is why it is an identity
-   * compare over the entities this card was given and nothing more; see
-   * `collectStateChanges`. Deliberately blind to who made the change: a wall
+   * Runs on every push Home Assistant makes — which is why the watcher keeps
+   * its own last-seen state and allocates nothing until something moves.
+   * Deliberately blind to who made the change: a wall
    * switch, an automation and the card's own toggle all arrive here as the same
    * new state object, and all three are worth the same line.
    */
-  private noteStateChanges(previous: HomeAssistant | undefined, next: HomeAssistant): void {
+  private noteStateChanges(hass: HomeAssistant): void {
     const config = this.config;
     if (!config || config.ui?.showNotifications === false) return;
 
-    const changes = collectStateChanges(previous, next, config.entities ?? [], config.shortcuts ?? []);
+    const changes = this.watcher.update(hass, config.entities, config.shortcuts);
     if (changes.length === 0) return;
 
     const feed = this.notifications;

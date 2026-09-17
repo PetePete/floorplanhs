@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { collectStateChanges, isReportable, watchedEntities } from '@/ha/notifications';
+import { isReportable, StateWatcher, watchedEntities } from '@/ha/notifications';
 import type { PlacedEntity, ShortcutItem } from '@/types/config';
 import type { HassEntity, HomeAssistant } from '@/types/hass';
 
@@ -86,21 +86,26 @@ describe('isReportable', () => {
   });
 });
 
-/* ---------------------------------------------------------------- collect */
+/* ---------------------------------------------------------------- watcher */
 
-describe('collectStateChanges', () => {
+describe('StateWatcher', () => {
   const entities = [placed('light.kitchen', { name: 'Kitchen ceiling' })];
 
   it('says nothing on the first push, which is the card learning the house', () => {
-    const next = hass(entity('light.kitchen', 'on'));
-    expect(collectStateChanges(undefined, next, entities)).toEqual([]);
+    const watcher = new StateWatcher();
+    expect(watcher.update(hass(entity('light.kitchen', 'on')), entities, [])).toEqual([]);
   });
 
   it('reports a change nobody made through the card', () => {
-    const before = hass(entity('light.kitchen', 'off'));
-    const after = hass(entity('light.kitchen', 'on', { brightness: 255 }));
+    const watcher = new StateWatcher();
+    watcher.update(hass(entity('light.kitchen', 'off')), entities, []);
 
-    const [change, ...rest] = collectStateChanges(before, after, entities, [], 1000);
+    const [change, ...rest] = watcher.update(
+      hass(entity('light.kitchen', 'on', { brightness: 255 })),
+      entities,
+      [],
+      1000,
+    );
     expect(rest).toEqual([]);
     expect(change.entityId).toBe('light.kitchen');
     expect(change.label).toBe('Kitchen ceiling');
@@ -110,27 +115,59 @@ describe('collectStateChanges', () => {
     expect(change.to.toLowerCase()).toContain('on');
   });
 
+  it('sees a change through a host that hands back the same hass object', () => {
+    // The dev harness does exactly this, and so does anything keeping a mutable
+    // façade over the state machine. Object identity is not the dirty check.
+    const watcher = new StateWatcher();
+    const shared = hass(entity('light.kitchen', 'off'));
+    expect(watcher.update(shared, entities, [])).toEqual([]);
+
+    shared.states['light.kitchen'] = entity('light.kitchen', 'on');
+    expect(watcher.update(shared, entities, [])).toHaveLength(1);
+    // …and stays quiet once it has been told.
+    expect(watcher.update(shared, entities, [])).toEqual([]);
+  });
+
+  it('reports each step of a light that goes on, off and on again', () => {
+    const watcher = new StateWatcher();
+    watcher.update(hass(entity('light.kitchen', 'off')), entities, []);
+    for (const state of ['on', 'off', 'on']) {
+      expect(watcher.update(hass(entity('light.kitchen', state)), entities, [])).toHaveLength(1);
+    }
+  });
+
   it('ignores entities that are not on this card', () => {
-    const before = hass(entity('light.kitchen', 'off'), entity('light.attic', 'off'));
-    const after = hass(entity('light.kitchen', 'off'), entity('light.attic', 'on'));
-    expect(collectStateChanges(before, after, entities)).toEqual([]);
+    const watcher = new StateWatcher();
+    watcher.update(hass(entity('light.kitchen', 'off'), entity('light.attic', 'off')), entities, []);
+    expect(
+      watcher.update(hass(entity('light.kitchen', 'off'), entity('light.attic', 'on')), entities, []),
+    ).toEqual([]);
   });
 
   it('says nothing about an entity it has no earlier state for', () => {
     // A marker dropped a moment ago must not announce itself.
-    const before = hass();
-    const after = hass(entity('light.kitchen', 'on'));
-    expect(collectStateChanges(before, after, entities)).toEqual([]);
+    const watcher = new StateWatcher();
+    watcher.update(hass(), entities, []);
+    expect(watcher.update(hass(entity('light.kitchen', 'on')), entities, [])).toEqual([]);
   });
 
   it('reports the shelf as well as the plan', () => {
-    const before = hass(entity('script.night', 'off'));
-    const after = hass(entity('script.night', 'on'));
-    const changes = collectStateChanges(before, after, [], [{ entity: 'script.night' }]);
+    const watcher = new StateWatcher();
+    const shortcuts: ShortcutItem[] = [{ entity: 'script.night' }];
+    watcher.update(hass(entity('script.night', 'off')), [], shortcuts);
+    const changes = watcher.update(hass(entity('script.night', 'on')), [], shortcuts);
     expect(changes.map((change) => change.entityId)).toEqual(['script.night']);
   });
 
+  it('forgets its baseline on reset, and primes again in silence', () => {
+    const watcher = new StateWatcher();
+    watcher.update(hass(entity('light.kitchen', 'off')), entities, []);
+    watcher.reset();
+    expect(watcher.update(hass(entity('light.kitchen', 'on')), entities, [])).toEqual([]);
+  });
+
   it('survives a hass with no states at all', () => {
-    expect(collectStateChanges({} as HomeAssistant, {} as HomeAssistant, entities)).toEqual([]);
+    const watcher = new StateWatcher();
+    expect(watcher.update({} as HomeAssistant, entities, [])).toEqual([]);
   });
 });
