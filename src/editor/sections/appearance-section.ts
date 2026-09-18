@@ -128,6 +128,15 @@ export function renderAppearanceSection(ctx: EditorContext): TemplateResult {
         ),
         onChange: (v) => patchRender(ctx, { roomFillFalloff: v }),
       })}
+      ${switchRow({
+        label: ctx.t('editor.room_fill_walls', 'Light the walls too'),
+        checked: r.roomFillWalls ?? d.roomFillWalls,
+        helper: ctx.t(
+          'editor.room_fill_walls_help',
+          'Lets a pool climb the wall beside its lamp. Off keeps the light on the floors.',
+        ),
+        onChange: (v) => patchRender(ctx, { roomFillWalls: v }, true),
+      })}
       ${sliderRow({
         label: ctx.t('editor.glow', 'Lamp glow'),
         value: r.glow ?? d.glow,

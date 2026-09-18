@@ -70,8 +70,21 @@ export const MAX_POOLS = 16;
  */
 const POOL_FLOOR = 0.22;
 
+/**
+ * How much of the floor's strength a wall's pool is drawn at.
+ *
+ * Well under it, because a wall is not a floor: you see a room's near wall from
+ * behind and its far wall from in front, so every pixel in the middle of a room
+ * is covered twice over before the floor underneath is counted at all. The
+ * backface term takes the first bite out of that and this takes the second.
+ */
+const WASH_WALL_SCALE = 0.5;
+
 /** Vertex attribute holding the 1-based room index; 0 means "no room". */
 const ROOM_ATTRIBUTE = 'fpRoom';
+
+/** Vertex attribute flagging a wall, which is lit in three dimensions. */
+const WALL_ATTRIBUTE = 'fpWall';
 
 /** Rooms are open at the top of their storey; slabs sit slightly outside it. */
 const LEVEL_SLACK_M = 0.12;
@@ -175,19 +188,26 @@ const WASH_VERTEX = /* glsl */ `
 #include <common>
 #include <clipping_planes_pars_vertex>
 attribute float fpRoom;
+attribute float fpWall;
 flat varying float vFpRoom;
+flat varying float vFpWall;
 varying vec3 vFpNormal;
 varying vec3 vFpView;
-varying vec2 vFpXZ;
+varying vec3 vFpWorld;
 uniform float fpRoomLift[${MAX_ROOMS}];
 void main() {
   vFpRoom = fpRoom;
+  vFpWall = fpWall;
   vFpNormal = normalize(normalMatrix * normal);
-  // The wash was built by copying every floor vertex into world space, so the
+  // The wash was built by copying every vertex into world space, so the
   // attribute *is* the world position and a pool can be measured against it
-  // without a matrix. Y is left out on purpose: the lamp's pool is a disc on
-  // the floor, and the storey lift moves both by the same amount anyway.
-  vFpXZ = position.xz;
+  // without a matrix.
+  //
+  // Deliberately the position *before* the storey lift below. The lamps are not
+  // parented to the storeys and so are never lifted at all; measuring a lifted
+  // surface against an unlifted lamp would drop every pool through the floor
+  // the moment the storeys came apart.
+  vFpWorld = position;
   // The overlay is one merged mesh in world space, so the exploded view cannot
   // move it by parenting the way it moves a storey's geometry. Each vertex
   // already carries its room, so it carries its storey's lift with it.
@@ -205,21 +225,25 @@ const WASH_FRAGMENT = /* glsl */ `
 #include <common>
 #include <clipping_planes_pars_fragment>
 flat varying float vFpRoom;
+flat varying float vFpWall;
 varying vec3 vFpNormal;
 varying vec3 vFpView;
-varying vec2 vFpXZ;
+varying vec3 vFpWorld;
 uniform vec3 fpRoomFill[${MAX_ROOMS}];
-/** xy = lamp's world XZ, z = pool radius in metres, w = room slot + 1. */
+/** xyz = the lamp's world position, w = pool radius in metres. */
 uniform vec4 fpPools[${MAX_POOLS}];
-/** This lamp's pool strength against the strongest one in the same room. */
-uniform float fpPoolGain[${MAX_POOLS}];
+/** x = strength against the brightest lamp in the same room, y = slot + 1. */
+uniform vec2 fpPoolMeta[${MAX_POOLS}];
 uniform float fpPoolMix;
+uniform float fpWallMix;
 uniform float fpWashOpacity;
 uniform float fpWashTint;
 void main() {
   #include <clipping_planes_fragment>
   int index = int(vFpRoom + 0.5) - 1;
   if (index < 0) discard;
+  bool wall = vFpWall > 0.5;
+  if (wall && fpWallMix <= 0.0) discard;
   vec3 fill = fpRoomFill[index];
   float level = max(fill.r, max(fill.g, fill.b));
   if (level <= 0.001) discard;
@@ -229,15 +253,22 @@ void main() {
   float pooled = 0.0;
   bool lit = false;
   for (int i = 0; i < ${MAX_POOLS}; i++) {
+    vec2 meta = fpPoolMeta[i];
+    if (meta.y < 0.5) break;
+    if (abs(meta.y - float(index + 1)) > 0.5) continue;
     vec4 pool = fpPools[i];
-    if (pool.w < 0.5) break;
-    if (abs(pool.w - float(index + 1)) > 0.5) continue;
     lit = true;
-    float t = clamp(length(vFpXZ - pool.xy) / max(pool.z, 0.001), 0.0, 1.0);
+    // A floor is measured flat and a wall in three dimensions. Flat, because a
+    // ceiling lamp is metres above its own floor and a straight distance would
+    // dim the pool directly under it; in three dimensions on a wall, because
+    // that is what puts the bright patch level with the lamp and lets it fall
+    // away towards the floor and the ceiling.
+    float d = wall ? length(vFpWorld - pool.xyz) : length(vFpWorld.xz - pool.xz);
+    float t = clamp(d / max(pool.w, 0.001), 0.0, 1.0);
     // (1 - t*t) squared: one under the lamp, nothing at the rim, and flat at
     // both ends, so neither the hotspot nor the rim of the pool draws a ring.
     float f = 1.0 - t * t;
-    f = f * f * fpPoolGain[i];
+    f = f * f * meta.x;
     // Screened rather than summed: a second lamp fills the room in further
     // without the overlap between the two burning out.
     pooled += f - pooled * f;
@@ -248,8 +279,12 @@ void main() {
   float shaped = lit ? mix(1.0, ${POOL_FLOOR} + (1.0 - ${POOL_FLOOR}) * pooled, fpPoolMix) : 1.0;
 
   float facing = dot(normalize(vFpNormal), normalize(vFpView)) > 0.0 ? 1.0 : ${WASH_BACKFACE};
+  float surface = wall ? ${WASH_WALL_SCALE} * fpWallMix : 1.0;
   // Normalise the hue out of the level so a dim lamp tints rather than greys.
-  gl_FragColor = vec4(fill / level * fpWashTint, clamp(level * shaped, 0.0, 1.0) * fpWashOpacity * facing);
+  gl_FragColor = vec4(
+    fill / level * fpWashTint,
+    clamp(level * shaped, 0.0, 1.0) * fpWashOpacity * facing * surface
+  );
 }
 `;
 
@@ -260,10 +295,11 @@ export class RoomFill {
   private readonly washTint = { value: WASH_ON_DARK.tint };
   private readonly roomLift = { value: new Float32Array(MAX_ROOMS) };
   private readonly pools = { value: new Float32Array(MAX_POOLS * 4) };
-  private readonly poolGain = { value: new Float32Array(MAX_POOLS) };
+  private readonly poolMeta = { value: new Float32Array(MAX_POOLS * 2) };
   private readonly poolMix = { value: 1 };
-  /** Staged pools before their gains are known: slot, x, z, radius, weight. */
-  private readonly poolScratch = new Float32Array(MAX_POOLS * 5);
+  private readonly wallMix = { value: 1 };
+  /** Staged pools before their gains are known: slot, x, y, z, radius, weight. */
+  private readonly poolScratch = new Float32Array(MAX_POOLS * 6);
   private groundDark = true;
   private wash: THREE.Mesh | null = null;
   private washMaterial: THREE.ShaderMaterial | null = null;
@@ -307,16 +343,21 @@ export class RoomFill {
   }
 
   /**
-   * One merged overlay of the lit rooms' **floor areas**, in a single draw call.
+   * One merged overlay of the lit rooms' floors and walls, in a single draw call.
    *
-   * Floors only, and that is the whole point. A room is a box: tint its walls
-   * and ceiling too and every pixel is covered three or four times over — near
-   * wall's back face, far wall's front face, floor, ceiling — so the tint
-   * stacks into a muddy fog that is darkest exactly in the corners. One flat
-   * layer cannot do that. The walls carry the room's light as *line colour*
-   * instead (see `EdgeOverlay`), which is what a line drawing has to offer.
+   * Floors used to be the whole of it, because a room is a box and a flat tint
+   * on every face of it stacks: near wall's back face, far wall's front face,
+   * floor, ceiling — four layers over the middle of a room, muddiest exactly in
+   * the corners. What makes the walls worth having now is that the tint is no
+   * longer flat. A pool falls off with distance from its lamp, so the two wall
+   * faces a line of sight crosses are at different strengths and rarely both
+   * near their brightest; the backface term and {@link WASH_WALL_SCALE} take
+   * the rest of the stacking out.
    *
-   * Positions are copied into world space rather than the floor meshes being
+   * Ceilings stay out. A ceiling is the one surface nobody is looking at, and
+   * in a plan or an exploded view it is all you can see of the storey below.
+   *
+   * Positions are copied into world space rather than the source meshes being
    * re-rendered with a second material, so this stays one draw call however
    * many rooms there are.
    */
@@ -324,6 +365,7 @@ export class RoomFill {
     const positions: number[] = [];
     const normals: number[] = [];
     const rooms: number[] = [];
+    const walls: number[] = [];
 
     const vertex = new THREE.Vector3();
     const normal = new THREE.Vector3();
@@ -332,10 +374,17 @@ export class RoomFill {
       const mesh = object as THREE.Mesh;
       if (!mesh.isMesh || !mesh.geometry) return;
       if (mesh.userData.fp3dInternal === true) return;
-      if (mesh.userData.part !== 'floor') return;
+      const part = mesh.userData.part;
+      const isWall = part === 'walls';
+      if (part !== 'floor' && !isWall) return;
 
-      const slot = this.slotForMesh(mesh);
-      if (slot < 0) return;
+      // A floor answers for all of its vertices at once; a wall answers for
+      // none of them. Its two faces look into two different rooms, so each
+      // vertex is resolved on its own — the same per-vertex test the edge
+      // overlay runs, and for the same reason.
+      const declared = isWall ? -1 : this.slotForMesh(mesh);
+      if (!isWall && declared < 0) return;
+      const level = typeof mesh.userData.level === 'string' ? mesh.userData.level : null;
 
       const geometry = mesh.geometry;
       const position = geometry.getAttribute('position');
@@ -346,8 +395,17 @@ export class RoomFill {
 
       for (let i = 0; i < count; i += 1) {
         const at = index ? index.getX(i) : i;
-        rooms.push(slot + 1);
         vertex.fromBufferAttribute(position, at).applyMatrix4(mesh.matrixWorld);
+
+        // Outside every room: the outer face of an exterior wall, which has no
+        // room to be lit by. Slot 0 is discarded by the shader, so the wall
+        // stays dark from the garden — which is what it is.
+        const slot = isWall
+          ? this.slotAt(vertex.x, vertex.y, vertex.z, level)
+          : declared;
+
+        rooms.push(slot + 1);
+        walls.push(isWall ? 1 : 0);
         positions.push(vertex.x, vertex.y, vertex.z);
         if (source) {
           normal.fromBufferAttribute(source, at).transformDirection(mesh.matrixWorld);
@@ -364,6 +422,7 @@ export class RoomFill {
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
     geometry.setAttribute(ROOM_ATTRIBUTE, new THREE.Float32BufferAttribute(rooms, 1));
+    geometry.setAttribute(WALL_ATTRIBUTE, new THREE.Float32BufferAttribute(walls, 1));
 
     const material = new THREE.ShaderMaterial({
       uniforms: {
@@ -372,8 +431,9 @@ export class RoomFill {
         fpWashTint: this.washTint,
         fpRoomLift: this.roomLift,
         fpPools: this.pools,
-        fpPoolGain: this.poolGain,
+        fpPoolMeta: this.poolMeta,
         fpPoolMix: this.poolMix,
+        fpWallMix: this.wallMix,
       },
       vertexShader: WASH_VERTEX,
       fragmentShader: WASH_FRAGMENT,
@@ -381,6 +441,13 @@ export class RoomFill {
       // Never occlude, and never hide behind itself: this is a tint over
       // surfaces that already wrote the depth it is being tested against.
       depthWrite: false,
+      // The overlay is an exact copy of those surfaces, so every fragment of it
+      // ties on depth. A floor tie resolves to the later draw and looks fine; a
+      // wall seen at a grazing angle does not, and speckles. The offset settles
+      // the tie in the overlay's favour everywhere.
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
       side: THREE.DoubleSide,
       // Unconditional: the planes array is shared and starts empty, so deciding
       // this from its length at build time means the overlay is compiled
@@ -424,6 +491,20 @@ export class RoomFill {
    * the same. 1 puts the light where the lamps are and lets the far corners
    * fall away, which is what a lit room looks like.
    */
+  /**
+   * Whether the pools climb the walls as well as lying on the floor.
+   *
+   * A uniform rather than a rebuild: the wall geometry is in the overlay either
+   * way, and a fragment that is switched off discards before it costs anything,
+   * so this can be turned over live without touching a buffer.
+   */
+  setWalls(enabled: boolean): void {
+    const next = enabled ? 1 : 0;
+    if (this.wallMix.value === next) return;
+    this.wallMix.value = next;
+    this.dirty = true;
+  }
+
   setFalloff(falloff: number): void {
     const next = falloff < 0 ? 0 : falloff > 1 ? 1 : falloff;
     if (this.poolMix.value === next) return;
@@ -462,12 +543,13 @@ export class RoomFill {
         // brightest lamp in its room, and that is only known once every lamp
         // has been counted.
         if (poolCount < MAX_POOLS && light.radius > 0) {
-          const to = poolCount * 5;
+          const to = poolCount * 6;
           staged[to] = slot;
           staged[to + 1] = light.position.x;
-          staged[to + 2] = light.position.z;
-          staged[to + 3] = light.radius;
-          staged[to + 4] = light.weight;
+          staged[to + 2] = light.position.y;
+          staged[to + 3] = light.position.z;
+          staged[to + 4] = light.radius;
+          staged[to + 5] = light.weight;
           poolCount += 1;
         }
       }
@@ -514,20 +596,21 @@ export class RoomFill {
    */
   private writePools(staged: Float32Array, count: number, acc: Float32Array): void {
     const out = this.pools.value;
-    const gain = this.poolGain.value;
+    const meta = this.poolMeta.value;
     for (let i = 0; i < count; i += 1) {
-      const from = i * 5;
+      const from = i * 6;
       const slot = staged[from];
       const peak = acc[slot * ACC_STRIDE + 4];
       const to = i * 4;
       out[to] = staged[from + 1];
       out[to + 1] = staged[from + 2];
       out[to + 2] = staged[from + 3];
-      out[to + 3] = slot + 1;
-      gain[i] = peak > 0 ? staged[from + 4] / peak : 0;
+      out[to + 3] = staged[from + 4];
+      meta[i * 2] = peak > 0 ? staged[from + 5] / peak : 0;
+      meta[i * 2 + 1] = slot + 1;
     }
     // One cleared slot is the terminator; the rest never gets read.
-    if (count < MAX_POOLS) out[count * 4 + 3] = 0;
+    if (count < MAX_POOLS) meta[count * 2 + 1] = 0;
   }
 
   /**

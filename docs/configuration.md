@@ -454,6 +454,7 @@ render:
     lightMode: room        # default; the whole room lights up
     roomFillStrength: 1    # 0 = off, 2 = double
     roomFillFalloff: 1     # 1 = pools under the lamps, 0 = one flat tint
+    roomFillWalls: true    # let the pools climb the walls as well
     glow: 1                # halo around a lamp that is drawn; 0 = off
   ```
 
@@ -463,6 +464,13 @@ render:
   keeps the room legible as "on" from across the plan. Turn it to 0 for the
   flat wash, which is harder to mistake for anything at a glance and is the
   better choice on a wall tablet seen from the other end of a hallway.
+
+  `roomFillWalls` extends the same pools onto the walls, lit in three
+  dimensions so the bright patch sits level with the lamp. It is what gives a
+  room depth rather than reading as a lit rectangle on the ground — and it is
+  the setting to turn off first if a plan seen through several walls at once
+  starts to look foggy, since each wall is one more translucent layer over the
+  same pixel.
 
   `room` needs the model to *have* rooms. Sweet Home 3D files always do — name
   your rooms in the app and they come across. For glTF, name your nodes

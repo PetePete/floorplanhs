@@ -425,6 +425,19 @@ export interface RenderConfig {
    */
   roomFillFalloff?: number;
   /**
+   * Let the pools climb the walls as well as lying on the floor. Only used by
+   * `lightMode: room`.
+   *
+   * A wall is lit in three dimensions rather than flat, so the bright patch
+   * sits level with the lamp and falls away towards the floor and the ceiling.
+   * It is drawn at half strength, because you see a room's near wall from
+   * behind and its far wall from in front and the two stack.
+   *
+   * Experimental. Turn it off for the floors-only look, which is flatter but
+   * never fogs a room seen through several walls at once.
+   */
+  roomFillWalls?: boolean;
+  /**
    * Halo around a lamp that is drawn, 0..2. 0 leaves it off.
    *
    * Stands in for a bloom pass, which this card deliberately does not run: a
@@ -632,6 +645,7 @@ export const DEFAULT_RENDER_CONFIG: Required<RenderConfig> = {
   lightMode: 'room',
   roomFillStrength: 1,
   roomFillFalloff: 1,
+  roomFillWalls: true,
   glow: 1,
   toneMapping: 'aces',
   edgeColor: '',

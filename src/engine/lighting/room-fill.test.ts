@@ -247,19 +247,68 @@ describe('fill overlay', () => {
     fill.dispose();
   });
 
-  it('stays flat on the floor, so the tint cannot stack', () => {
+  it('covers floors and walls, and leaves the ceilings alone', () => {
     const fill = fresh();
     const mesh = overlay(fill)!;
     const position = mesh.geometry.getAttribute('position');
+    const walls = mesh.geometry.getAttribute('fpWall');
+    expect(walls, 'a wall flag per vertex').toBeDefined();
 
-    // Everything sits near floor level. Walls and ceilings in here would mean
-    // three or four translucent layers over the same pixel, which is exactly
-    // the muddy result this shape avoids.
-    let above = 0;
+    let wallVertices = 0;
+    let top = 0;
     for (let i = 0; i < position.count; i += 1) {
-      if (position.getY(i) > 0.5) above += 1;
+      if (walls.getX(i) > 0.5) wallVertices += 1;
+      top = Math.max(top, position.getY(i));
     }
-    expect(above, 'overlay vertices above 0.5 m').toBe(0);
+
+    // Walls reach up from the floor…
+    expect(wallVertices, 'wall vertices in the overlay').toBeGreaterThan(0);
+    expect(top, 'the overlay reaches wall height').toBeGreaterThan(0.5);
+
+    // …and nothing else comes with them. Counted against the source meshes
+    // rather than measured in Y, because a wall runs the full height of its
+    // storey and so overlaps the ceiling slab it must not include: a ceiling is
+    // the one surface nobody looks at, and in a plan view it is all you would
+    // see of the storey below it. Every floor in this house has a room, so the
+    // implementation's "skip a roomless floor" branch does not move the count.
+    let expected = 0;
+    house.root.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.geometry) return;
+      const part = mesh.userData.part;
+      if (part !== 'floor' && part !== 'walls') return;
+      const index = mesh.geometry.getIndex();
+      expected += index ? index.count : mesh.geometry.getAttribute('position').count;
+    });
+    expect(position.count, 'the overlay is the floors and the walls, exactly').toBe(expected);
+    fill.dispose();
+  });
+
+  it('leaves the outer face of an exterior wall unlit', () => {
+    // It has no room to be lit by, and a house glowing from the garden is not
+    // what a floorplan is for. Slot 0 is the shader's "discard".
+    const fill = fresh();
+    const mesh = overlay(fill)!;
+    const position = mesh.geometry.getAttribute('position');
+    const rooms = mesh.geometry.getAttribute('fpRoom');
+    const walls = mesh.geometry.getAttribute('fpWall');
+
+    let unroomed = 0;
+    for (let i = 0; i < position.count; i += 1) {
+      if (walls.getX(i) > 0.5 && rooms.getX(i) < 0.5) unroomed += 1;
+    }
+    expect(unroomed, 'wall vertices outside every room').toBeGreaterThan(0);
+    fill.dispose();
+  });
+
+  it('turns the walls off without touching a buffer', () => {
+    const fill = fresh();
+    const before = overlay(fill)!.geometry.getAttribute('position').count;
+    fill.setWalls(false);
+    expect((fill as unknown as { wallMix: { value: number } }).wallMix.value).toBe(0);
+    // The geometry is untouched; the shader discards instead. That is what
+    // makes the switch instant and reversible.
+    expect(overlay(fill)!.geometry.getAttribute('position').count).toBe(before);
     fill.dispose();
   });
 
@@ -541,8 +590,8 @@ describe('light pools', () => {
     return (fill as unknown as { pools: { value: Float32Array } }).pools.value;
   }
 
-  function gainsOf(fill: RoomFill): Float32Array {
-    return (fill as unknown as { poolGain: { value: Float32Array } }).poolGain.value;
+  function metaOf(fill: RoomFill): Float32Array {
+    return (fill as unknown as { poolMeta: { value: Float32Array } }).poolMeta.value;
   }
 
   it('puts a pool under the lamp, in the room the lamp is in', () => {
@@ -553,10 +602,11 @@ describe('light pools', () => {
 
     const pools = poolsOf(fill);
     expect(pools[0]).toBeCloseTo(at.x, 5);
-    expect(pools[1]).toBeCloseTo(at.z, 5);
-    expect(pools[2]).toBe(DEFAULT_TEST_RADIUS);
+    expect(pools[1]).toBeCloseTo(at.y, 5);
+    expect(pools[2]).toBeCloseTo(at.z, 5);
+    expect(pools[3]).toBe(DEFAULT_TEST_RADIUS);
     // Slot + 1, so a zero in this lane is "no pool" rather than "room 0".
-    expect(pools[3]).toBe(fill.slotAt(at.x, at.y, at.z) + 1);
+    expect(metaOf(fill)[1]).toBe(fill.slotAt(at.x, at.y, at.z) + 1);
     fill.dispose();
   });
 
@@ -564,7 +614,7 @@ describe('light pools', () => {
     const fill = fresh();
     fill.setEnabled(true);
     fill.apply([light(lampIn(TWO_ROOMS.west))]);
-    expect(poolsOf(fill)[7]).toBe(0);
+    expect(metaOf(fill)[3]).toBe(0);
     fill.dispose();
   });
 
@@ -572,10 +622,10 @@ describe('light pools', () => {
     const fill = fresh();
     fill.setEnabled(true);
     fill.apply([light(lampIn(TWO_ROOMS.west))]);
-    expect(poolsOf(fill)[3]).toBeGreaterThan(0);
+    expect(metaOf(fill)[1]).toBeGreaterThan(0);
 
     fill.apply([]);
-    expect(poolsOf(fill)[3]).toBe(0);
+    expect(metaOf(fill)[1]).toBe(0);
     fill.dispose();
   });
 
@@ -587,9 +637,9 @@ describe('light pools', () => {
     const bright = { ...light(at), weight: 1 };
     fill.apply([dim, bright]);
 
-    const gains = gainsOf(fill);
-    expect(gains[0]).toBeCloseTo(0.25, 5);
-    expect(gains[1]).toBeCloseTo(1, 5);
+    const meta = metaOf(fill);
+    expect(meta[0]).toBeCloseTo(0.25, 5);
+    expect(meta[2]).toBeCloseTo(1, 5);
     fill.dispose();
   });
 
@@ -599,9 +649,9 @@ describe('light pools', () => {
     const at = lampIn(TWO_ROOMS.west);
     fill.apply(Array.from({ length: MAX_POOLS + 4 }, () => light(at)));
 
-    const pools = poolsOf(fill);
-    for (let i = 0; i < MAX_POOLS; i += 1) expect(pools[i * 4 + 3]).toBeGreaterThan(0);
-    expect(pools.length).toBe(MAX_POOLS * 4);
+    const meta = metaOf(fill);
+    for (let i = 0; i < MAX_POOLS; i += 1) expect(meta[i * 2 + 1]).toBeGreaterThan(0);
+    expect(poolsOf(fill).length).toBe(MAX_POOLS * 4);
     fill.dispose();
   });
 
