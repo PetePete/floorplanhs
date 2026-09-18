@@ -80,6 +80,15 @@ const POOL_FLOOR = 0.22;
  */
 const WASH_WALL_SCALE = 0.5;
 
+/**
+ * How far past its room's footprint a wall goes on being lit, in metres.
+ *
+ * A wall face lies on the room polygon it looks at, or a few centimetres inside
+ * it, so the mask has to be generous enough not to bite into the face it is
+ * meant to keep. Wider than that and the bleed it exists to stop comes back.
+ */
+const WALL_BOUNDS_FEATHER_M = 0.3;
+
 /** Vertex attribute holding the 1-based room index; 0 means "no room". */
 const ROOM_ATTRIBUTE = 'fpRoom';
 
@@ -234,6 +243,8 @@ uniform vec3 fpRoomFill[${MAX_ROOMS}];
 uniform vec4 fpPools[${MAX_POOLS}];
 /** x = strength against the brightest lamp in the same room, y = slot + 1. */
 uniform vec2 fpPoolMeta[${MAX_POOLS}];
+/** xy = the room's minimum corner in XZ, zw = its maximum. */
+uniform vec4 fpRoomBounds[${MAX_ROOMS}];
 uniform float fpPoolMix;
 uniform float fpWallMix;
 uniform float fpWashOpacity;
@@ -247,6 +258,26 @@ void main() {
   vec3 fill = fpRoomFill[index];
   float level = max(fill.r, max(fill.g, fill.b));
   if (level <= 0.001) discard;
+
+  // A wall is lit only across the room it belongs to.
+  //
+  // A floor mesh belongs to one room and answers for every one of its pixels.
+  // A wall does not: walls are merged into one mesh per storey, and a single
+  // face can run the length of two rooms -- kitchen and hall on one plane, two
+  // triangles between them. The room index is flat across a triangle, so
+  // without this the whole face lights up when either room does, and the light
+  // crosses a wall that is standing right there.
+  //
+  // The test is the room's footprint rather than its outline, so an L-shaped
+  // room still lights the wall across the inside of its own notch. That is a
+  // corner too many, not a room too many, and it costs one vec4.
+  float bounded = 1.0;
+  if (wall) {
+    vec4 b = fpRoomBounds[index];
+    vec2 inside = min(vFpWorld.xz - b.xy, b.zw - vFpWorld.xz);
+    bounded = smoothstep(-${WALL_BOUNDS_FEATHER_M}, 0.0, min(inside.x, inside.y));
+    if (bounded <= 0.0) discard;
+  }
 
   // Each lamp lays a soft disc of light on the floor under itself. The pools
   // are packed from the front, so the first empty slot ends the walk.
@@ -279,7 +310,7 @@ void main() {
   float shaped = lit ? mix(1.0, ${POOL_FLOOR} + (1.0 - ${POOL_FLOOR}) * pooled, fpPoolMix) : 1.0;
 
   float facing = dot(normalize(vFpNormal), normalize(vFpView)) > 0.0 ? 1.0 : ${WASH_BACKFACE};
-  float surface = wall ? ${WASH_WALL_SCALE} * fpWallMix : 1.0;
+  float surface = wall ? ${WASH_WALL_SCALE} * fpWallMix * bounded : 1.0;
   // Normalise the hue out of the level so a dim lamp tints rather than greys.
   gl_FragColor = vec4(
     fill / level * fpWashTint,
@@ -294,6 +325,8 @@ export class RoomFill {
   private readonly washOpacity = { value: WASH_ON_DARK.opacity };
   private readonly washTint = { value: WASH_ON_DARK.tint };
   private readonly roomLift = { value: new Float32Array(MAX_ROOMS) };
+  /** Per room: minX, minZ, maxX, maxZ. Static for the life of a model. */
+  private readonly roomBounds = { value: new Float32Array(MAX_ROOMS * 4) };
   private readonly pools = { value: new Float32Array(MAX_POOLS * 4) };
   private readonly poolMeta = { value: new Float32Array(MAX_POOLS * 2) };
   private readonly poolMix = { value: 1 };
@@ -338,6 +371,18 @@ export class RoomFill {
     }
 
     if (this.shapes.length === 0) return;
+
+    // Before the wash: the shader reads these for every wall fragment, and a
+    // model whose rooms had not been measured yet would light none of them.
+    const bounds = this.roomBounds.value;
+    bounds.fill(0);
+    for (let i = 0; i < this.shapes.length; i += 1) {
+      const shape = this.shapes[i];
+      bounds[i * 4] = shape.minX;
+      bounds[i * 4 + 1] = shape.minZ;
+      bounds[i * 4 + 2] = shape.maxX;
+      bounds[i * 4 + 3] = shape.maxZ;
+    }
 
     this.buildWash(root, clippingPlanes);
   }
@@ -432,6 +477,7 @@ export class RoomFill {
         fpRoomLift: this.roomLift,
         fpPools: this.pools,
         fpPoolMeta: this.poolMeta,
+        fpRoomBounds: this.roomBounds,
         fpPoolMix: this.poolMix,
         fpWallMix: this.wallMix,
       },
@@ -441,13 +487,12 @@ export class RoomFill {
       // Never occlude, and never hide behind itself: this is a tint over
       // surfaces that already wrote the depth it is being tested against.
       depthWrite: false,
-      // The overlay is an exact copy of those surfaces, so every fragment of it
-      // ties on depth. A floor tie resolves to the later draw and looks fine; a
-      // wall seen at a grazing angle does not, and speckles. The offset settles
-      // the tie in the overlay's favour everywhere.
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
+      // No polygon offset, however tempting. The overlay is an exact copy of
+      // surfaces that have already written depth, so every fragment ties, and
+      // the default LessEqual test hands a tie to the later draw — which is
+      // this. Biasing it towards the camera on top of that is enough to push a
+      // room's wash through the ten centimetres of the wall in front of it, and
+      // light coming through a wall is a worse fault than any it cures.
       side: THREE.DoubleSide,
       // Unconditional: the planes array is shared and starts empty, so deciding
       // this from its length at build time means the overlay is compiled

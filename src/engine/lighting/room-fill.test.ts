@@ -683,3 +683,75 @@ describe('light pools', () => {
     fill.dispose();
   });
 });
+
+/* ---------------------------------------------------- walls stay in a room */
+
+/**
+ * A shared wall is one plane with two rooms behind it, and the room index is
+ * flat across a triangle. Without the footprint test the whole wall lights up
+ * when either room does, and the light crosses a wall that is standing there.
+ */
+describe('wall bounds', () => {
+  function boundsOf(fill: RoomFill): Float32Array {
+    return (fill as unknown as { roomBounds: { value: Float32Array } }).roomBounds.value;
+  }
+
+  function overlay(fill: RoomFill): THREE.Mesh {
+    return (fill as unknown as { wash: THREE.Mesh }).wash;
+  }
+
+  it('publishes the footprint of each room for the shader to clamp against', () => {
+    const fill = fresh();
+    const bounds = boundsOf(fill);
+    const west = fill.slotAt(-1.5, 1.2, 0);
+    const east = fill.slotAt(1.5, 1.2, 0);
+    expect(west).toBeGreaterThanOrEqual(0);
+    expect(east).toBeGreaterThanOrEqual(0);
+
+    // The two rooms are split by a partition at x = 0, so neither footprint may
+    // reach across it — that is the boundary the light has to stop at.
+    expect(bounds[west * 4 + 2], 'west room ends at the partition').toBeLessThanOrEqual(0);
+    expect(bounds[east * 4], 'east room starts at the partition').toBeGreaterThanOrEqual(0);
+    fill.dispose();
+  });
+
+  it('covers the wall faces that belong to a room', () => {
+    // Every wall vertex the overlay attributes to a room has to fall inside
+    // that room's footprint, or the mask would bite into the face it exists to
+    // keep. A face sits a few centimetres inside the room it looks at.
+    const fill = fresh();
+    const mesh = overlay(fill);
+    const position = mesh.geometry.getAttribute('position');
+    const rooms = mesh.geometry.getAttribute('fpRoom');
+    const walls = mesh.geometry.getAttribute('fpWall');
+    const bounds = boundsOf(fill);
+
+    let checked = 0;
+    for (let i = 0; i < position.count; i += 1) {
+      if (walls.getX(i) < 0.5) continue;
+      const slot = rooms.getX(i) - 1;
+      if (slot < 0) continue;
+      const x = position.getX(i);
+      const z = position.getZ(i);
+      const inside =
+        x >= bounds[slot * 4] - 1e-3 &&
+        x <= bounds[slot * 4 + 2] + 1e-3 &&
+        z >= bounds[slot * 4 + 1] - 1e-3 &&
+        z <= bounds[slot * 4 + 3] + 1e-3;
+      expect(inside, `wall vertex ${x}, ${z} inside room ${slot}`).toBe(true);
+      checked += 1;
+    }
+    expect(checked, 'wall vertices with a room').toBeGreaterThan(0);
+    fill.dispose();
+  });
+
+  it('never biases itself towards the camera', () => {
+    // A polygon offset on a copy of the walls pushes a room's wash through the
+    // ten centimetres of the wall in front of it.
+    const fill = fresh();
+    const material = overlay(fill).material as THREE.ShaderMaterial;
+    expect(material.polygonOffset).toBeFalsy();
+    expect(material.depthWrite).toBe(false);
+    fill.dispose();
+  });
+});

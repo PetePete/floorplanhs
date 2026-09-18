@@ -293,6 +293,9 @@ spot under the bulb and leaves the corners dark.
   behind and its far wall from in front and the two stack. The outer face of an
   exterior wall belongs to no room and stays dark — a house that glowed from
   the garden is not what a floorplan is for. Ceilings stay out altogether.
+  A shared wall is lit only across the room it belongs to: walls are merged
+  into one mesh per storey and one face can run the length of two rooms, so
+  each is clamped to its room's footprint instead of lighting end to end.
   `roomFillWalls: false` puts the light back on the floors only.
 - **Override** with `room:` on the placed entity when a lamp sits in a doorway
   and lands on the wrong side. Tune the overall level with `roomFillStrength`.
