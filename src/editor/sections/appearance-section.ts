@@ -133,7 +133,7 @@ export function renderAppearanceSection(ctx: EditorContext): TemplateResult {
         checked: r.roomFillWalls ?? d.roomFillWalls,
         helper: ctx.t(
           'editor.room_fill_walls_help',
-          'Lets a pool climb the wall beside its lamp. Off keeps the light on the floors.',
+          'Lets a pool climb the wall beside its lamp. Needs style: solid — a wall you can see through cannot catch light.',
         ),
         onChange: (v) => patchRender(ctx, { roomFillWalls: v }, true),
       })}
