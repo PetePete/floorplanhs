@@ -10,7 +10,7 @@
  */
 
 import * as THREE from 'three';
-import type { LevelDefinition, PlacedEntity, RenderConfig, RenderStyle, Vec3 } from '@/types/config';
+import type { LevelDefinition, PlacedEntity, RenderConfig, Vec3 } from '@/types/config';
 import { DEFAULT_RENDER_CONFIG } from '@/types/config';
 import type {
   ILightingSystem,
@@ -22,23 +22,6 @@ import { LightRig } from '@/engine/lighting/light-rig';
 import { AmbientRig } from '@/engine/lighting/ambient-rig';
 import { LightBudget, type LightCandidate } from '@/engine/lighting/light-budget';
 import { RoomFill, type RoomFillLight, type RoomFillSource } from '@/engine/lighting/room-fill';
-
-/**
- * Can a wall catch light?
- *
- * Only where a wall is drawn at all. The default style is a hidden-line
- * drawing: there the surfaces write depth but no colour, so a wall is a plane
- * you see the rest of the house through, and a tint on it is not light landing
- * on a wall — it *is* the wall, a filled grey panel where the drawing had an
- * outline and the room behind it in view.
- *
- * A line drawing already carries the light another way: a lit room's edges take
- * its colour. That is what a drawing made of lines has to offer, and it is the
- * right answer there, so this rule costs nothing.
- */
-export function wallsCatchLight(walls: boolean, style: RenderStyle): boolean {
-  return walls && style === 'solid';
-}
 
 /** A sample staged before `init(ctx)` — three.js objects may not exist yet. */
 interface PendingLight {
@@ -82,7 +65,7 @@ export class LightingSystem implements ILightingSystem {
     this.roomFill.setEnabled(this.renderCfg.lightMode === 'room');
     this.roomFill.setStrength(this.renderCfg.roomFillStrength);
     this.roomFill.setFalloff(this.renderCfg.roomFillFalloff);
-    this.roomFill.setWalls(wallsCatchLight(this.renderCfg.roomFillWalls, this.renderCfg.style));
+    this.roomFill.setWalls(this.renderCfg.roomFillWalls);
     this.root.name = 'lighting';
     this.ambientRig = new AmbientRig({
       intensity: this.renderCfg.ambientIntensity,
@@ -229,7 +212,7 @@ export class LightingSystem implements ILightingSystem {
     this.roomFill.setEnabled(this.roomFillActive);
     this.roomFill.setStrength(this.renderCfg.roomFillStrength);
     this.roomFill.setFalloff(this.renderCfg.roomFillFalloff);
-    this.roomFill.setWalls(wallsCatchLight(this.renderCfg.roomFillWalls, this.renderCfg.style));
+    this.roomFill.setWalls(this.renderCfg.roomFillWalls);
     for (const rig of this.rigs.values()) rig.setGlow(this.renderCfg.glow);
     if (wasRoomFill !== this.roomFillActive) {
       for (const rig of this.rigs.values()) rig.setEmissiveOnly(this.roomFillActive);

@@ -296,8 +296,9 @@ spot under the bulb and leaves the corners dark.
   A shared wall is lit only across the room it belongs to: walls are merged
   into one mesh per storey and one face can run the length of two rooms, so
   each is clamped to its room's footprint instead of lighting end to end.
-  All of this needs `style: solid`; in the hidden-line default the walls are
-  planes you see the house through, and a lit room is carried by its edges.
+  Only the face the lamp is on is drawn, so a room cannot print its near wall
+  over itself — what you see lit is the far wall, which is the one you would
+  see if the near wall were taken away.
   `roomFillWalls: false` puts the light back on the floors only.
 - **Override** with `room:` on the placed entity when a lamp sits in a doorway
   and lands on the wrong side. Tune the overall level with `roomFillStrength`.
@@ -773,7 +774,7 @@ for constantly. What decides is whether it belongs *somewhere*.
 | `lightMode` | `room` \| `realistic` | `room` | `room` lights the whole room a lamp stands in, evenly and up to its walls. `realistic` puts a physically based light at the lamp instead: inverse-square falloff, a hotspot underneath and dark corners. |
 | `roomFillStrength` | number | `1` | How strongly a lit room is tinted, 0–2. Only used by `lightMode: room`. |
 | `roomFillFalloff` | number | `1` | How much of a lit room's tint is shaped into pools under its lamps, 0–1. `1` puts the light where the lamps are and lets the far corners fall away, which is what a lit room looks like; `0` is the flat wash this mode started as, every square metre the same — flatter, but readable from further off. Only used by `lightMode: room`. |
-| `roomFillWalls` | boolean | `true` | Let a pool climb the wall beside its lamp as well as lying on the floor. **Needs `style: solid`** and is ignored in the hidden-line default, where a wall writes depth but no colour: a tint there is not light landing on a wall, it *is* the wall, a filled panel where the drawing had an outline and the room behind it in view. A line drawing carries a lit room in its edge colour instead. Experimental: it gives a solid room depth, but a plan seen through several walls at once has more translucent layers over the same pixel, so turn it off if rooms start to fog. Only used by `lightMode: room`. |
+| `roomFillWalls` | boolean | `true` | Let a pool climb the wall beside its lamp as well as lying on the floor. Only the side of a wall the lamp is on is lit — the face turned away from you is dropped, so a room never prints its own near wall over itself; what you see lit is the far wall of the room, which is the wall you would see if the near one were taken away, and taking it away is what this drawing does. Experimental: it gives a room depth, but a plan seen through several walls at once has more translucent layers over the same pixel, so turn it off if rooms start to fog. Only used by `lightMode: room`. |
 | `glow` | number | `1` | Halo around a lamp that is drawn, 0–2. It stands in for a bloom pass, which this card deliberately does not run: a composer costs the canvas its own multisampling, forces every material through one global tone-mapping pass, and is where the transparent background kept getting lost. The halo is the part of a bloom anyone actually looks at — the glow at the source — for one draw call per lit lamp. It follows the luminaire, so in `lightMode: room` (where the fixture is hidden by default) you get it by setting `fixture.show: true`. |
 | `edgeColor` | string | `''` (theme) | Edge-line colour. Empty follows the dashboard theme — light ink on dark, dark on light. |
 | `quality` | `low` \| `medium` \| `high` \| `auto` | `auto` | Tier picks pixel ratio and antialiasing — never geometry. |

@@ -433,11 +433,8 @@ export interface RenderConfig {
    * It is drawn at half strength, because you see a room's near wall from
    * behind and its far wall from in front and the two stack.
    *
-   * Needs `style: solid`, and is ignored in the hidden-line default. There a
-   * wall writes depth but no colour — it is a plane you see the rest of the
-   * house through — so a tint on it is not light landing on a wall but a filled
-   * panel where the drawing had an outline. A line drawing carries a lit room
-   * in its edge colour instead.
+   * Only the side of a wall the lamp is on is lit, so a room never prints its
+   * near wall through itself.
    *
    * Experimental. Turn it off for the floors-only look, which is flatter but
    * never fogs a room seen through several walls at once.

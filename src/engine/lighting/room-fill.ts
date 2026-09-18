@@ -78,7 +78,7 @@ const POOL_FLOOR = 0.22;
  * is covered twice over before the floor underneath is counted at all. The
  * backface term takes the first bite out of that and this takes the second.
  */
-const WASH_WALL_SCALE = 0.5;
+const WASH_WALL_SCALE = 0.62;
 
 /**
  * How far past its room's footprint a wall goes on being lit, in metres.
@@ -176,10 +176,14 @@ const WASH_ON_DARK = { opacity: 0.3, tint: 1 };
 const WASH_ON_LIGHT = { opacity: 0.46, tint: 0.5 };
 
 /**
- * Faces pointing away from the camera are drawn at a fraction of that. A room
- * is a box seen from outside: without this you look through the near wall's
- * back face *and* the far wall's front face and every room reads as double
- * strength, with the corners darkest of all.
+ * Floor faces pointing away from the camera are drawn at a fraction of that. A
+ * room is a box seen from outside: without this you look through the near
+ * wall's back face *and* the far wall's front face and every room reads as
+ * double strength, with the corners darkest of all.
+ *
+ * Walls do not get the fraction. They get nothing — see the discard in the
+ * fragment shader, which is the rule that keeps the light on the side of the
+ * wall the lamp is actually on.
  */
 const WASH_BACKFACE = 0.45;
 
@@ -309,7 +313,23 @@ void main() {
   // had before, which is dimmer than it should be but never darker than off.
   float shaped = lit ? mix(1.0, ${POOL_FLOOR} + (1.0 - ${POOL_FLOOR}) * pooled, fpPoolMix) : 1.0;
 
-  float facing = dot(normalize(vFpNormal), normalize(vFpView)) > 0.0 ? 1.0 : ${WASH_BACKFACE};
+  float towards = dot(normalize(vFpNormal), normalize(vFpView));
+
+  // A wall is lit on one side only: the side the lamp is on.
+  //
+  // Every wall is in here twice, once per face, and the room a face looks into
+  // decides which lamps light it. The near wall of a room has its lit face
+  // pointing away from you -- so without this you read that face *through* the
+  // wall, as a panel of light standing in front of the room it belongs to.
+  // That is the wrong wall, at the wrong depth, and in a hidden-line drawing,
+  // where the wall itself paints nothing, it is the only thing you see.
+  //
+  // What survives is the far wall of the room, whose lit face is turned towards
+  // you. Which is the wall you would see lit if you took the near one away, and
+  // taking the near one away is exactly what this drawing does.
+  if (wall && towards <= 0.0) discard;
+
+  float facing = towards > 0.0 ? 1.0 : ${WASH_BACKFACE};
   float surface = wall ? ${WASH_WALL_SCALE} * fpWallMix * bounded : 1.0;
   // Normalise the hue out of the level so a dim lamp tints rather than greys.
   gl_FragColor = vec4(

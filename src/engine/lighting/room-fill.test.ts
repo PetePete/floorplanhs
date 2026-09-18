@@ -745,6 +745,19 @@ describe('wall bounds', () => {
     fill.dispose();
   });
 
+  it('lights a wall on one side only', () => {
+    // The rule that stops a room printing its near wall through itself. Both
+    // faces of every wall are in the overlay, so the shader has to be the thing
+    // that drops the one turned away from the camera -- the geometry cannot,
+    // since which face that is changes as the camera moves.
+    const fill = fresh();
+    const source = (overlay(fill).material as THREE.ShaderMaterial).fragmentShader;
+    expect(source).toContain('if (wall && towards <= 0.0) discard;');
+    // …and the floor keeps its fraction, which is a different question.
+    expect(source).toContain('towards > 0.0 ? 1.0 :');
+    fill.dispose();
+  });
+
   it('never biases itself towards the camera', () => {
     // A polygon offset on a copy of the walls pushes a room's wash through the
     // ten centimetres of the wall in front of it.

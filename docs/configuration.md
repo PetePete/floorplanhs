@@ -465,11 +465,11 @@ render:
   flat wash, which is harder to mistake for anything at a glance and is the
   better choice on a wall tablet seen from the other end of a hallway.
 
-  `roomFillWalls` extends the same pools onto the walls of a `style: solid`
-  model, lit in three dimensions so the bright patch sits level with the lamp.
-  It does nothing in the hidden-line default, where a wall paints no colour of
-  its own and a tint on it would be a filled panel standing between you and the
-  room behind. It is what gives a
+  `roomFillWalls` extends the same pools onto the walls, lit in three
+  dimensions so the bright patch sits level with the lamp, and only on the side
+  of the wall the lamp is on — the face turned away from you is dropped, or a
+  room would print its own near wall over itself as a panel standing between
+  you and the room. It is what gives a
   room depth rather than reading as a lit rectangle on the ground — and it is
   the setting to turn off first if a plan seen through several walls at once
   starts to look foggy, since each wall is one more translucent layer over the

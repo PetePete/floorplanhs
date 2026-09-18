@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { LightingSystem, wallsCatchLight } from '@/engine/lighting/lighting-system';
+import { LightingSystem } from '@/engine/lighting/lighting-system';
 import { buildFromSh3d } from '@/engine/model/sh3d/sh3d-build';
 import {
   TEST_HOME_SH3D,
@@ -225,22 +225,5 @@ describe('room fill, end to end', () => {
     expect(fillTotal(system), 'a hidden storey must not light a visible one').toBe(0);
 
     system.dispose();
-  });
-});
-
-/* ------------------------------------------------------------- wall light */
-
-describe('wallsCatchLight', () => {
-  it('lights walls only where walls are drawn', () => {
-    expect(wallsCatchLight(true, 'solid')).toBe(true);
-    // The default style writes depth but no colour, so a tint on a wall is not
-    // light landing on it -- it is a filled panel where the drawing had an
-    // outline, with the room behind it in view.
-    expect(wallsCatchLight(true, 'wireframe')).toBe(false);
-  });
-
-  it('stays off when it was asked to be off', () => {
-    expect(wallsCatchLight(false, 'solid')).toBe(false);
-    expect(wallsCatchLight(false, 'wireframe')).toBe(false);
   });
 });
