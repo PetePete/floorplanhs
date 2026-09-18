@@ -298,7 +298,11 @@ spot under the bulb and leaves the corners dark.
   each is clamped to its room's footprint instead of lighting end to end.
   Only the face the lamp is on is drawn, so a room cannot print its near wall
   over itself — what you see lit is the far wall, which is the one you would
-  see if the near wall were taken away.
+  see if the near wall were taken away. The tint holds through the lower part
+  of the wall and is gone by the ceiling: a lamp hangs high, so a straight
+  falloff is strongest exactly along the wall's top line, and colour laid up to
+  that line reads as a painted band instead of letting the wall dissolve into
+  the dark the way a lit room does.
   `roomFillWalls: false` puts the light back on the floors only.
 - **Override** with `room:` on the placed entity when a lamp sits in a doorway
   and lands on the wrong side. Tune the overall level with `roomFillStrength`.

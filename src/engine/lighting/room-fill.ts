@@ -89,6 +89,22 @@ const WASH_WALL_SCALE = 0.62;
  */
 const WALL_BOUNDS_FEATHER_M = 0.3;
 
+/**
+ * How far up a wall the tint holds before it starts to go, as a fraction of the
+ * storey height.
+ *
+ * A lamp hangs near the ceiling, so a straight distance falloff is *strongest*
+ * along the top of the wall -- and the top of the wall is where the drawing has
+ * its hardest line, the one the eye follows around the room. Colour laid right
+ * up to it reads as a painted band rather than as light, and stops the wall
+ * from dissolving into the dark the way a lit room does.
+ *
+ * So the light holds through the lower part of the wall and is gone by the
+ * ceiling, which is the opposite of what a photometer would say and what the
+ * drawing needs.
+ */
+const WALL_TOP_FADE_FROM = 0.45;
+
 /** Vertex attribute holding the 1-based room index; 0 means "no room". */
 const ROOM_ATTRIBUTE = 'fpRoom';
 
@@ -249,6 +265,8 @@ uniform vec4 fpPools[${MAX_POOLS}];
 uniform vec2 fpPoolMeta[${MAX_POOLS}];
 /** xy = the room's minimum corner in XZ, zw = its maximum. */
 uniform vec4 fpRoomBounds[${MAX_ROOMS}];
+/** x = the room's floor, y = its ceiling. */
+uniform vec2 fpRoomY[${MAX_ROOMS}];
 uniform float fpPoolMix;
 uniform float fpWallMix;
 uniform float fpWashOpacity;
@@ -280,6 +298,12 @@ void main() {
     vec4 b = fpRoomBounds[index];
     vec2 inside = min(vFpWorld.xz - b.xy, b.zw - vFpWorld.xz);
     bounded = smoothstep(-${WALL_BOUNDS_FEATHER_M}, 0.0, min(inside.x, inside.y));
+
+    // Let it go before the ceiling line. See WALL_TOP_FADE_FROM.
+    vec2 span = fpRoomY[index];
+    float up = clamp((vFpWorld.y - span.x) / max(span.y - span.x, 0.001), 0.0, 1.0);
+    bounded *= 1.0 - smoothstep(${WALL_TOP_FADE_FROM}, 1.0, up);
+
     if (bounded <= 0.0) discard;
   }
 
@@ -347,6 +371,8 @@ export class RoomFill {
   private readonly roomLift = { value: new Float32Array(MAX_ROOMS) };
   /** Per room: minX, minZ, maxX, maxZ. Static for the life of a model. */
   private readonly roomBounds = { value: new Float32Array(MAX_ROOMS * 4) };
+  /** Per room: the floor it stands on and the ceiling above it. */
+  private readonly roomY = { value: new Float32Array(MAX_ROOMS * 2) };
   private readonly pools = { value: new Float32Array(MAX_POOLS * 4) };
   private readonly poolMeta = { value: new Float32Array(MAX_POOLS * 2) };
   private readonly poolMix = { value: 1 };
@@ -395,13 +421,19 @@ export class RoomFill {
     // Before the wash: the shader reads these for every wall fragment, and a
     // model whose rooms had not been measured yet would light none of them.
     const bounds = this.roomBounds.value;
+    const span = this.roomY.value;
     bounds.fill(0);
+    span.fill(0);
     for (let i = 0; i < this.shapes.length; i += 1) {
       const shape = this.shapes[i];
       bounds[i * 4] = shape.minX;
       bounds[i * 4 + 1] = shape.minZ;
       bounds[i * 4 + 2] = shape.maxX;
       bounds[i * 4 + 3] = shape.maxZ;
+      span[i * 2] = shape.floorY;
+      // `maxY` carries the slack that makes the room's Y test forgiving at its
+      // edges; the ceiling the eye sees is that much lower.
+      span[i * 2 + 1] = shape.maxY - LEVEL_SLACK_M;
     }
 
     this.buildWash(root, clippingPlanes);
@@ -498,6 +530,7 @@ export class RoomFill {
         fpPools: this.pools,
         fpPoolMeta: this.poolMeta,
         fpRoomBounds: this.roomBounds,
+        fpRoomY: this.roomY,
         fpPoolMix: this.poolMix,
         fpWallMix: this.wallMix,
       },

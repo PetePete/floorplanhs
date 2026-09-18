@@ -745,6 +745,21 @@ describe('wall bounds', () => {
     fill.dispose();
   });
 
+  it('publishes the floor and ceiling of each room, so the tint can let go below it', () => {
+    const fill = fresh();
+    const span = (fill as unknown as { roomY: { value: Float32Array } }).roomY.value;
+    const slot = fill.slotAt(-1.5, 1.2, 0);
+    expect(slot).toBeGreaterThanOrEqual(0);
+
+    const floor = span[slot * 2];
+    const ceiling = span[slot * 2 + 1];
+    expect(ceiling, 'a ceiling above its floor').toBeGreaterThan(floor);
+    // A storey, not a slab and not the whole building.
+    expect(ceiling - floor).toBeGreaterThan(1.5);
+    expect(ceiling - floor).toBeLessThan(6);
+    fill.dispose();
+  });
+
   it('lights a wall on one side only', () => {
     // The rule that stops a room printing its near wall through itself. Both
     // faces of every wall are in the overlay, so the shader has to be the thing
