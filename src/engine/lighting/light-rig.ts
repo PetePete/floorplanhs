@@ -78,6 +78,19 @@ const DEFAULT_DISTANCE_M = 8;
 const DEFAULT_DECAY = 2;
 
 /**
+ * How much of a lamp's reach its pool on the floor covers, in room-fill mode.
+ *
+ * Not all of it. The light's own `distance` is where it has fallen to nothing
+ * at all — a radius that large lands the edge of the pool outside the room and
+ * the gradient flattens back into the wash it was meant to replace. A little
+ * over half of it puts the rim of the pool at the wall of a normal room, which
+ * is where a ceiling lamp's light actually stops being worth drawing.
+ */
+const POOL_RADIUS_FRACTION = 0.55;
+const POOL_RADIUS_MIN_M = 1.5;
+const POOL_RADIUS_MAX_M = 12;
+
+/**
  * Room fill at brightness 0. A lamp dimmed to 1 % still reads as on in the
  * plan, which is the whole job of this mode.
  */
@@ -89,6 +102,73 @@ const DEFAULT_FIXTURE_RADIUS_M = 0.06;
 /** Turning on eases out over a quarter second; turning off is snappier. */
 const FADE_IN_S = 0.26;
 const FADE_OUT_S = 0.18;
+
+/**
+ * The halo around a lit luminaire.
+ *
+ * A real bloom pass is what this imitates, and deliberately not what it is: the
+ * composer this card used to run cost it the canvas' own multisampling, forced
+ * every material through one global tone-mapping pass, and lost the transparent
+ * background in its render targets. An additive billboard costs one draw call
+ * per lit lamp, survives the section planes like everything else, and is the
+ * part of a bloom anyone actually looks at — the glow *at the source*.
+ */
+const HALO_TEXTURE_SIZE = 64;
+/** Multiples of the luminaire's radius. Wide, because a tight halo reads as a ring. */
+const HALO_SCALE = 14;
+/** Opacity at full brightness. Above this the halo washes the fixture out. */
+const HALO_OPACITY = 0.5;
+
+let haloTexture: THREE.DataTexture | null = null;
+let haloUsers = 0;
+
+/**
+ * A radial falloff, built once and shared.
+ *
+ * Generated rather than drawn on a canvas: an `OffscreenCanvas` is not
+ * everywhere, a DOM canvas is not free inside a render loop, and the curve
+ * matters more than the pixels. `(1 - r)²` with a small core lift gives a glow
+ * that is bright at the middle and gone at the rim with no visible edge.
+ */
+function acquireHaloTexture(): THREE.DataTexture {
+  haloUsers += 1;
+  if (haloTexture) return haloTexture;
+
+  const size = HALO_TEXTURE_SIZE;
+  const data = new Uint8Array(size * size * 4);
+  const centre = (size - 1) / 2;
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const dx = (x - centre) / centre;
+      const dy = (y - centre) / centre;
+      const r = Math.min(1, Math.sqrt(dx * dx + dy * dy));
+      const falloff = (1 - r) * (1 - r);
+      // The core lift keeps the very middle from reading as a flat disc.
+      const a = clamp01(falloff * (1 + 0.6 * (1 - r) * (1 - r)));
+      const at = (y * size + x) * 4;
+      data[at] = 255;
+      data[at + 1] = 255;
+      data[at + 2] = 255;
+      data[at + 3] = Math.round(a * 255);
+    }
+  }
+
+  const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  texture.needsUpdate = true;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = false;
+  haloTexture = texture;
+  return texture;
+}
+
+/** Rule 5 applies to a shared texture too; the last rig out disposes it. */
+function releaseHaloTexture(): void {
+  haloUsers = Math.max(0, haloUsers - 1);
+  if (haloUsers > 0 || !haloTexture) return;
+  haloTexture.dispose();
+  haloTexture = null;
+}
 
 /* ------------------------------------------------------------- utilities */
 
@@ -125,6 +205,8 @@ export interface LightRigOptions {
   quality?: QualityTier;
   /** Section planes; the luminaire clips with the model it lives in. */
   clippingPlanes?: THREE.Plane[];
+  /** `render.glow`: scales the halo, 0 leaves it off entirely. */
+  glow?: number;
 }
 
 /* ------------------------------------------------------------------ rig */
@@ -139,6 +221,7 @@ export class LightRig {
   private levelId: string | null;
   private tier: QualityTier;
   private clippingPlanes: THREE.Plane[] | null;
+  private glow: number;
 
   private light: RigLight | null = null;
   private target: THREE.Object3D | null = null;
@@ -146,6 +229,8 @@ export class LightRig {
   private fixture: THREE.Mesh | null = null;
   private fixtureGeometry: THREE.BufferGeometry | null = null;
   private fixtureMaterial: THREE.MeshStandardMaterial | null = null;
+  private halo: THREE.Sprite | null = null;
+  private haloMaterial: THREE.SpriteMaterial | null = null;
 
   /* state ---------------------------------------------------------------- */
 
@@ -195,6 +280,7 @@ export class LightRig {
     this.levelId = options.level ?? null;
     this.tier = options.quality ?? 'high';
     this.clippingPlanes = options.clippingPlanes ?? null;
+    this.glow = Math.max(0, options.glow ?? 1);
 
     this.group = new THREE.Group();
     this.group.name = `light:${options.entityId}`;
@@ -306,6 +392,47 @@ export class LightRig {
     this.fixtureGeometry = geometry;
     this.fixtureMaterial = material;
     this.group.add(mesh);
+
+    this.buildHalo(radius);
+  }
+
+  /**
+   * The glow, on the lamps that are drawn at all.
+   *
+   * Tied to the luminaire rather than to the light on purpose. Room fill hides
+   * the fixture by default precisely so that a glowing blob is not a third
+   * answer to "which lamp is on" after the room tint and the marker chip — and
+   * a halo around a fixture nobody can see would be exactly that blob. Where
+   * the lamp *is* drawn, the glow is what makes it read as lit rather than as a
+   * pale grey ball.
+   */
+  private buildHalo(radius: number): void {
+    if (this.glow <= 0) return;
+
+    const material = new THREE.SpriteMaterial({
+      map: acquireHaloTexture(),
+      // Additive, so the halo brightens whatever it is over instead of fogging
+      // it — the difference between a light and a sticker of a light.
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0,
+      toneMapped: true,
+    });
+    if (this.clippingPlanes) material.clippingPlanes = this.clippingPlanes;
+
+    const sprite = new THREE.Sprite(material);
+    sprite.name = `halo:${this.entityId}`;
+    sprite.scale.setScalar(Math.max(0.04, radius) * HALO_SCALE * this.glow);
+    sprite.visible = false;
+    // Drawn after the solid scene so it adds onto finished pixels rather than
+    // fighting the depth buffer with everything still to come.
+    sprite.renderOrder = 2;
+    sprite.raycast = () => undefined;
+
+    this.halo = sprite;
+    this.haloMaterial = material;
+    this.group.add(sprite);
   }
 
   /** Points the spot/rect light and the disc luminaire down the target vector. */
@@ -614,6 +741,22 @@ export class LightRig {
         material.emissive.setRGB(0, 0, 0, THREE.LinearSRGBColorSpace);
       }
     }
+
+    const halo = this.halo;
+    const haloMaterial = this.haloMaterial;
+    if (halo && haloMaterial) {
+      // Off the room-fill weight rather than the emissive level: the emissive
+      // floor keeps a lamp's *surface* bright at 1 % so it still reads as a
+      // fixture, and a halo that did the same would make a lamp dimmed to
+      // nothing glow as hard as one at full.
+      const strength = this.currentFill * mul;
+      const visible = !culled && strength > 1e-3;
+      halo.visible = visible;
+      if (visible) {
+        haloMaterial.opacity = clamp01(strength * HALO_OPACITY * this.glow);
+        haloMaterial.color.copy(this.currentColor);
+      }
+    }
   }
 
   /* --------------------------------------------------------------- reads */
@@ -670,6 +813,34 @@ export class LightRig {
     return this.currentColor;
   }
 
+  /**
+   * Metres from the lamp to where its pool of light has fallen to nothing.
+   *
+   * Derived from the same `distance` the real light uses, so a lamp configured
+   * to reach further pools wider and the two modes describe the same lamp. An
+   * explicit 0 means "infinite" to a point light, which is no radius at all
+   * here, so it falls back to the default reach.
+   */
+  get fillRadius(): number {
+    const configured = this.config.distance;
+    const reach = configured === undefined || configured <= 0 ? DEFAULT_DISTANCE_M : configured;
+    return clamp(reach * POOL_RADIUS_FRACTION, POOL_RADIUS_MIN_M, POOL_RADIUS_MAX_M);
+  }
+
+  /** `render.glow` changed: the halo is sized at build time, so rebuild. */
+  setGlow(glow: number): void {
+    const next = Math.max(0, glow);
+    if (this.glow === next) return;
+    const wasOff = this.glow <= 0;
+    this.glow = next;
+    if (wasOff || next <= 0) {
+      this.rebuild();
+      return;
+    }
+    const radius = Math.max(0.005, this.config.fixture?.radius ?? DEFAULT_FIXTURE_RADIUS_M);
+    this.halo?.scale.setScalar(Math.max(0.04, radius) * HALO_SCALE * next);
+  }
+
   /** Suppress the real light source and keep only the glowing luminaire. */
   setEmissiveOnly(value: boolean): void {
     if (this.emissiveOnly === value) return;
@@ -697,6 +868,17 @@ export class LightRig {
     this.fixtureGeometry = null;
     this.fixtureMaterial?.dispose();
     this.fixtureMaterial = null;
+
+    if (this.halo) {
+      this.halo.parent?.remove(this.halo);
+      this.halo = null;
+    }
+    if (this.haloMaterial) {
+      this.haloMaterial.dispose();
+      this.haloMaterial = null;
+      // The map is shared; this rig only gives up its share of it.
+      releaseHaloTexture();
+    }
   }
 
   dispose(): void {

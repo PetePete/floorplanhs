@@ -414,6 +414,25 @@ export interface RenderConfig {
   toneMapping?: ToneMapping;
   /** How strongly a lit room is tinted, 0..2. Only used by `lightMode: room`. */
   roomFillStrength?: number;
+  /**
+   * How much of a lit room's tint is shaped into pools of light under its
+   * lamps, 0..1. Only used by `lightMode: room`.
+   *
+   * 1 puts the light where the lamps are and lets the far corners of the room
+   * fall away, which is what a lit room looks like. 0 is the flat wash this
+   * mode started as — every square metre of a lit room the same — which reads
+   * as a coloured rectangle but answers "is this room on" from further away.
+   */
+  roomFillFalloff?: number;
+  /**
+   * Halo around a lamp that is drawn, 0..2. 0 leaves it off.
+   *
+   * Stands in for a bloom pass, which this card deliberately does not run: a
+   * composer costs the canvas its own multisampling and pushes every material
+   * through one global tone-mapping pass. The halo is the part of a bloom
+   * anyone actually looks at — the glow at the source — for one draw call.
+   */
+  glow?: number;
   /** Colour of the edge lines; defaults to a theme-derived ink. */
   edgeColor?: string;
   /** Tier for pixel ratio and antialiasing; 'auto' picks by device. */
@@ -612,6 +631,8 @@ export const DEFAULT_RENDER_CONFIG: Required<RenderConfig> = {
   // dark room, which is the wrong reading at floorplan scale.
   lightMode: 'room',
   roomFillStrength: 1,
+  roomFillFalloff: 1,
+  glow: 1,
   toneMapping: 'aces',
   edgeColor: '',
   quality: 'auto',

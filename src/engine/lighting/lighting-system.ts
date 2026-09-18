@@ -64,6 +64,7 @@ export class LightingSystem implements ILightingSystem {
     this.renderCfg = { ...DEFAULT_RENDER_CONFIG, ...(render ?? {}) };
     this.roomFill.setEnabled(this.renderCfg.lightMode === 'room');
     this.roomFill.setStrength(this.renderCfg.roomFillStrength);
+    this.roomFill.setFalloff(this.renderCfg.roomFillFalloff);
     this.root.name = 'lighting';
     this.ambientRig = new AmbientRig({
       intensity: this.renderCfg.ambientIntensity,
@@ -139,6 +140,7 @@ export class LightingSystem implements ILightingSystem {
         config: placed.light,
         quality: this.tier,
         clippingPlanes: ctx.clippingPlanes,
+        glow: this.renderCfg.glow,
       });
       rig.setEmissiveOnly(this.roomFillActive);
       this.root.add(rig.group);
@@ -208,6 +210,8 @@ export class LightingSystem implements ILightingSystem {
 
     this.roomFill.setEnabled(this.roomFillActive);
     this.roomFill.setStrength(this.renderCfg.roomFillStrength);
+    this.roomFill.setFalloff(this.renderCfg.roomFillFalloff);
+    for (const rig of this.rigs.values()) rig.setGlow(this.renderCfg.glow);
     if (wasRoomFill !== this.roomFillActive) {
       for (const rig of this.rigs.values()) rig.setEmissiveOnly(this.roomFillActive);
       this.budget.markDirty();
@@ -378,6 +382,7 @@ export class LightingSystem implements ILightingSystem {
         position: rig.worldPosition,
         color: rig.fillColor,
         weight,
+        radius: rig.fillRadius,
       });
     }
     this.roomFill.apply(samples);

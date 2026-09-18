@@ -6,7 +6,7 @@ import {
   TWO_ROOMS,
   TWO_ROOM_CENTRES,
 } from '@/engine/model/sh3d/test-home';
-import { MAX_ROOMS, RoomFill, type RoomFillLight } from '@/engine/lighting/room-fill';
+import { MAX_POOLS, MAX_ROOMS, RoomFill, type RoomFillLight } from '@/engine/lighting/room-fill';
 
 /**
  * The point of room fill is that a lit room stops at its walls. Everything here
@@ -37,8 +37,11 @@ function lampIn(room: string): THREE.Vector3 {
   return centre;
 }
 
+/** Wide enough that a pool covers a test room; the falloff has its own tests. */
+const DEFAULT_TEST_RADIUS = 8;
+
 function light(position: THREE.Vector3, color = new THREE.Color(1, 1, 1)): RoomFillLight {
-  return { room: null, level: null, position, color, weight: 1 };
+  return { room: null, level: null, position, color, weight: 1, radius: DEFAULT_TEST_RADIUS };
 }
 
 describe('room index', () => {
@@ -407,6 +410,7 @@ describe('two rooms stacked on top of each other', () => {
         position: new THREE.Vector3(0, 2.64, 0),
         color: new THREE.Color(1, 1, 1),
         weight: 1,
+        radius: DEFAULT_TEST_RADIUS,
       },
     ]);
     const values = uniformArray(fill);
@@ -459,6 +463,7 @@ describe('one room name, two storeys', () => {
       position: new THREE.Vector3(0, y, 0),
       color: new THREE.Color(1, 1, 1),
       weight: 1,
+      radius: DEFAULT_TEST_RADIUS,
     };
   }
 
@@ -523,3 +528,108 @@ function uniformArray(fill: RoomFill): number[] {
 function uniformOf(fill: RoomFill): number {
   return uniformArray(fill).reduce((a, b) => a + b, 0);
 }
+
+/* ------------------------------------------------------------------ pools */
+
+/**
+ * The pools are what turn a flat coloured rectangle into light that came from
+ * somewhere. What matters is that each one lands under its own lamp, in its own
+ * room, and that a lamp which never got a slot still lights the room it is in.
+ */
+describe('light pools', () => {
+  function poolsOf(fill: RoomFill): Float32Array {
+    return (fill as unknown as { pools: { value: Float32Array } }).pools.value;
+  }
+
+  function gainsOf(fill: RoomFill): Float32Array {
+    return (fill as unknown as { poolGain: { value: Float32Array } }).poolGain.value;
+  }
+
+  it('puts a pool under the lamp, in the room the lamp is in', () => {
+    const fill = fresh();
+    fill.setEnabled(true);
+    const at = lampIn(TWO_ROOMS.west);
+    fill.apply([light(at)]);
+
+    const pools = poolsOf(fill);
+    expect(pools[0]).toBeCloseTo(at.x, 5);
+    expect(pools[1]).toBeCloseTo(at.z, 5);
+    expect(pools[2]).toBe(DEFAULT_TEST_RADIUS);
+    // Slot + 1, so a zero in this lane is "no pool" rather than "room 0".
+    expect(pools[3]).toBe(fill.slotAt(at.x, at.y, at.z) + 1);
+    fill.dispose();
+  });
+
+  it('terminates the list so the shader stops walking it', () => {
+    const fill = fresh();
+    fill.setEnabled(true);
+    fill.apply([light(lampIn(TWO_ROOMS.west))]);
+    expect(poolsOf(fill)[7]).toBe(0);
+    fill.dispose();
+  });
+
+  it('clears the pools when every lamp goes out', () => {
+    const fill = fresh();
+    fill.setEnabled(true);
+    fill.apply([light(lampIn(TWO_ROOMS.west))]);
+    expect(poolsOf(fill)[3]).toBeGreaterThan(0);
+
+    fill.apply([]);
+    expect(poolsOf(fill)[3]).toBe(0);
+    fill.dispose();
+  });
+
+  it('gains a dimmer lamp down against the brightest in its room', () => {
+    const fill = fresh();
+    fill.setEnabled(true);
+    const at = lampIn(TWO_ROOMS.west);
+    const dim = { ...light(at), weight: 0.25 };
+    const bright = { ...light(at), weight: 1 };
+    fill.apply([dim, bright]);
+
+    const gains = gainsOf(fill);
+    expect(gains[0]).toBeCloseTo(0.25, 5);
+    expect(gains[1]).toBeCloseTo(1, 5);
+    fill.dispose();
+  });
+
+  it('keeps no more pools than the shader has slots', () => {
+    const fill = fresh();
+    fill.setEnabled(true);
+    const at = lampIn(TWO_ROOMS.west);
+    fill.apply(Array.from({ length: MAX_POOLS + 4 }, () => light(at)));
+
+    const pools = poolsOf(fill);
+    for (let i = 0; i < MAX_POOLS; i += 1) expect(pools[i * 4 + 3]).toBeGreaterThan(0);
+    expect(pools.length).toBe(MAX_POOLS * 4);
+    fill.dispose();
+  });
+
+  it('holds the falloff between a flat wash and full pools', () => {
+    const fill = fresh();
+    const mix = (): number =>
+      (fill as unknown as { poolMix: { value: number } }).poolMix.value;
+
+    fill.setFalloff(0);
+    expect(mix()).toBe(0);
+    fill.setFalloff(2);
+    expect(mix()).toBe(1);
+    fill.setFalloff(-1);
+    expect(mix()).toBe(0);
+    fill.dispose();
+  });
+
+  it('lights a room the same however many lamps missed a pool slot', () => {
+    // The pool list is a drawing budget, not a lighting one: the room's own
+    // tint is unchanged by whether a lamp got a slot in it.
+    const fill = fresh();
+    fill.setEnabled(true);
+    const at = lampIn(TWO_ROOMS.west);
+    fill.apply([light(at)]);
+    const one = uniformArray(fill).reduce((a, b) => a + b, 0);
+
+    fill.apply(Array.from({ length: MAX_POOLS + 4 }, () => light(at)));
+    expect(uniformArray(fill).reduce((a, b) => a + b, 0)).toBeCloseTo(one, 5);
+    fill.dispose();
+  });
+});

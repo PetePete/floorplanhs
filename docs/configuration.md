@@ -453,7 +453,16 @@ render:
   render:
     lightMode: room        # default; the whole room lights up
     roomFillStrength: 1    # 0 = off, 2 = double
+    roomFillFalloff: 1     # 1 = pools under the lamps, 0 = one flat tint
+    glow: 1                # halo around a lamp that is drawn; 0 = off
   ```
+
+  `roomFillFalloff` is what makes a lit room read as lit rather than as a
+  coloured rectangle: each lamp lays a soft disc of light under itself that has
+  fallen to nothing by the far wall, over a floor of the room's own tint that
+  keeps the room legible as "on" from across the plan. Turn it to 0 for the
+  flat wash, which is harder to mistake for anything at a glance and is the
+  better choice on a wall tablet seen from the other end of a hallway.
 
   `room` needs the model to *have* rooms. Sweet Home 3D files always do — name
   your rooms in the app and they come across. For glTF, name your nodes

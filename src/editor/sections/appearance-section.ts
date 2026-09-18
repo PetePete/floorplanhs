@@ -116,6 +116,27 @@ export function renderAppearanceSection(ctx: EditorContext): TemplateResult {
         ),
         onChange: (v) => patchRender(ctx, { ambientIntensity: v }),
       })}
+      ${sliderRow({
+        label: ctx.t('editor.room_fill_falloff', 'Light pools'),
+        value: r.roomFillFalloff ?? d.roomFillFalloff,
+        min: 0,
+        max: 1,
+        step: 0.05,
+        helper: ctx.t(
+          'editor.room_fill_falloff_help',
+          'Shapes a lit room into pools under its lamps instead of one flat tint. 0 is the flat wash.',
+        ),
+        onChange: (v) => patchRender(ctx, { roomFillFalloff: v }),
+      })}
+      ${sliderRow({
+        label: ctx.t('editor.glow', 'Lamp glow'),
+        value: r.glow ?? d.glow,
+        min: 0,
+        max: 2,
+        step: 0.05,
+        helper: ctx.t('editor.glow_help', 'Halo around a lamp that is drawn. 0 leaves it off.'),
+        onChange: (v) => patchRender(ctx, { glow: v }),
+      })}
       ${colorField({
         label: ctx.t('editor.background', 'Background'),
         value: r.background ?? '',

@@ -280,6 +280,13 @@ spot under the bulb and leaves the corners dark.
   a lit room is one array lookup per pixel.
 - **Two lamps in one room** do not add up to twice the brightness. The colours
   mix, the strongest lamp sets the level.
+- **Pools.** The room's tint is not spread evenly over the floor: each lamp lays
+  a soft disc of light under itself, brightest where the lamp is and gone by the
+  time it reaches the far wall, and the discs screen together so a second lamp
+  fills the room in further without the overlap burning out. Under all of them
+  sits a floor of the room's own tint, so "which room is on" is still
+  answerable from across the plan. `roomFillFalloff: 0` goes back to the flat
+  wash; `1` is the full pool.
 - **Override** with `room:` on the placed entity when a lamp sits in a doorway
   and lands on the wrong side. Tune the overall level with `roomFillStrength`.
 
@@ -753,6 +760,8 @@ for constantly. What decides is whether it belongs *somewhere*.
 | `palette` | `model` \| `mono-light` \| `mono-dark` | `model` | `mono-*` flattens every surface to one neutral tone and drops textures, so the only colour left is the light your lamps cast. Pair with the opposite `background` — `mono-dark` on a dark theme is invisible. |
 | `lightMode` | `room` \| `realistic` | `room` | `room` lights the whole room a lamp stands in, evenly and up to its walls. `realistic` puts a physically based light at the lamp instead: inverse-square falloff, a hotspot underneath and dark corners. |
 | `roomFillStrength` | number | `1` | How strongly a lit room is tinted, 0–2. Only used by `lightMode: room`. |
+| `roomFillFalloff` | number | `1` | How much of a lit room's tint is shaped into pools under its lamps, 0–1. `1` puts the light where the lamps are and lets the far corners fall away, which is what a lit room looks like; `0` is the flat wash this mode started as, every square metre the same — flatter, but readable from further off. Only used by `lightMode: room`. |
+| `glow` | number | `1` | Halo around a lamp that is drawn, 0–2. It stands in for a bloom pass, which this card deliberately does not run: a composer costs the canvas its own multisampling, forces every material through one global tone-mapping pass, and is where the transparent background kept getting lost. The halo is the part of a bloom anyone actually looks at — the glow at the source — for one draw call per lit lamp. It follows the luminaire, so in `lightMode: room` (where the fixture is hidden by default) you get it by setting `fixture.show: true`. |
 | `edgeColor` | string | `''` (theme) | Edge-line colour. Empty follows the dashboard theme — light ink on dark, dark on light. |
 | `quality` | `low` \| `medium` \| `high` \| `auto` | `auto` | Tier picks pixel ratio and antialiasing — never geometry. |
 | `toneMapping` | `aces` \| `linear` \| `none` | `aces` | The filmic curve, and what the card is tuned against. `linear` applies `exposure` and nothing else, so a surface comes out exactly the colour you gave it — flatter, and a fair choice for a pure line drawing. |

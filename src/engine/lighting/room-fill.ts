@@ -53,6 +53,23 @@ import { pointInTriangles } from '@/util/math';
  */
 export const MAX_ROOMS = 24;
 
+/**
+ * Lamps that may lay down a pool of light at once. Beyond this a lamp still
+ * lights its room — it just stops shaping where the light lands; see the
+ * `any` fallback in the wash fragment.
+ */
+export const MAX_POOLS = 16;
+
+/**
+ * How much of a lit room's tint survives where no lamp reaches.
+ *
+ * Not zero, and that is the whole balance of this mode. The pool is what makes
+ * the light read as light rather than as a coloured rectangle; the floor under
+ * it is what keeps "which room is on" answerable from across the room, which is
+ * the question the card exists to answer.
+ */
+const POOL_FLOOR = 0.22;
+
 /** Vertex attribute holding the 1-based room index; 0 means "no room". */
 const ROOM_ATTRIBUTE = 'fpRoom';
 
@@ -119,6 +136,8 @@ export interface RoomFillLight {
   position: THREE.Vector3;
   color: THREE.Color;
   weight: number;
+  /** Metres to where this lamp's pool has fallen to nothing. */
+  radius: number;
 }
 
 /**
@@ -159,10 +178,16 @@ attribute float fpRoom;
 flat varying float vFpRoom;
 varying vec3 vFpNormal;
 varying vec3 vFpView;
+varying vec2 vFpXZ;
 uniform float fpRoomLift[${MAX_ROOMS}];
 void main() {
   vFpRoom = fpRoom;
   vFpNormal = normalize(normalMatrix * normal);
+  // The wash was built by copying every floor vertex into world space, so the
+  // attribute *is* the world position and a pool can be measured against it
+  // without a matrix. Y is left out on purpose: the lamp's pool is a disc on
+  // the floor, and the storey lift moves both by the same amount anyway.
+  vFpXZ = position.xz;
   // The overlay is one merged mesh in world space, so the exploded view cannot
   // move it by parenting the way it moves a storey's geometry. Each vertex
   // already carries its room, so it carries its storey's lift with it.
@@ -182,7 +207,13 @@ const WASH_FRAGMENT = /* glsl */ `
 flat varying float vFpRoom;
 varying vec3 vFpNormal;
 varying vec3 vFpView;
+varying vec2 vFpXZ;
 uniform vec3 fpRoomFill[${MAX_ROOMS}];
+/** xy = lamp's world XZ, z = pool radius in metres, w = room slot + 1. */
+uniform vec4 fpPools[${MAX_POOLS}];
+/** This lamp's pool strength against the strongest one in the same room. */
+uniform float fpPoolGain[${MAX_POOLS}];
+uniform float fpPoolMix;
 uniform float fpWashOpacity;
 uniform float fpWashTint;
 void main() {
@@ -193,9 +224,32 @@ void main() {
   float level = max(fill.r, max(fill.g, fill.b));
   if (level <= 0.001) discard;
 
+  // Each lamp lays a soft disc of light on the floor under itself. The pools
+  // are packed from the front, so the first empty slot ends the walk.
+  float pooled = 0.0;
+  bool lit = false;
+  for (int i = 0; i < ${MAX_POOLS}; i++) {
+    vec4 pool = fpPools[i];
+    if (pool.w < 0.5) break;
+    if (abs(pool.w - float(index + 1)) > 0.5) continue;
+    lit = true;
+    float t = clamp(length(vFpXZ - pool.xy) / max(pool.z, 0.001), 0.0, 1.0);
+    // (1 - t*t) squared: one under the lamp, nothing at the rim, and flat at
+    // both ends, so neither the hotspot nor the rim of the pool draws a ring.
+    float f = 1.0 - t * t;
+    f = f * f * fpPoolGain[i];
+    // Screened rather than summed: a second lamp fills the room in further
+    // without the overlap between the two burning out.
+    pooled += f - pooled * f;
+  }
+
+  // A room whose lamps all missed out on a pool slot keeps the flat wash it
+  // had before, which is dimmer than it should be but never darker than off.
+  float shaped = lit ? mix(1.0, ${POOL_FLOOR} + (1.0 - ${POOL_FLOOR}) * pooled, fpPoolMix) : 1.0;
+
   float facing = dot(normalize(vFpNormal), normalize(vFpView)) > 0.0 ? 1.0 : ${WASH_BACKFACE};
   // Normalise the hue out of the level so a dim lamp tints rather than greys.
-  gl_FragColor = vec4(fill / level * fpWashTint, clamp(level, 0.0, 1.0) * fpWashOpacity * facing);
+  gl_FragColor = vec4(fill / level * fpWashTint, clamp(level * shaped, 0.0, 1.0) * fpWashOpacity * facing);
 }
 `;
 
@@ -205,6 +259,11 @@ export class RoomFill {
   private readonly washOpacity = { value: WASH_ON_DARK.opacity };
   private readonly washTint = { value: WASH_ON_DARK.tint };
   private readonly roomLift = { value: new Float32Array(MAX_ROOMS) };
+  private readonly pools = { value: new Float32Array(MAX_POOLS * 4) };
+  private readonly poolGain = { value: new Float32Array(MAX_POOLS) };
+  private readonly poolMix = { value: 1 };
+  /** Staged pools before their gains are known: slot, x, z, radius, weight. */
+  private readonly poolScratch = new Float32Array(MAX_POOLS * 5);
   private groundDark = true;
   private wash: THREE.Mesh | null = null;
   private washMaterial: THREE.ShaderMaterial | null = null;
@@ -312,6 +371,9 @@ export class RoomFill {
         fpWashOpacity: this.washOpacity,
         fpWashTint: this.washTint,
         fpRoomLift: this.roomLift,
+        fpPools: this.pools,
+        fpPoolGain: this.poolGain,
+        fpPoolMix: this.poolMix,
       },
       vertexShader: WASH_VERTEX,
       fragmentShader: WASH_FRAGMENT,
@@ -356,6 +418,20 @@ export class RoomFill {
   }
 
   /**
+   * How much of the room's tint is shaped into pools under its lamps.
+   *
+   * 0 is the flat wash this mode started as — every square metre of a lit room
+   * the same. 1 puts the light where the lamps are and lets the far corners
+   * fall away, which is what a lit room looks like.
+   */
+  setFalloff(falloff: number): void {
+    const next = falloff < 0 ? 0 : falloff > 1 ? 1 : falloff;
+    if (this.poolMix.value === next) return;
+    this.poolMix.value = next;
+    this.dirty = true;
+  }
+
+  /**
    * Recompute every room's fill from the current lamps. Cheap enough to run on
    * every frame that has any tweening light; there are only ever a handful.
    *
@@ -367,6 +443,9 @@ export class RoomFill {
     if (this.shapes.length === 0) return;
 
     const acc = this.scratch();
+    const staged = this.poolScratch;
+    let poolCount = 0;
+
     if (this.enabled) {
       for (const light of lights) {
         if (light.weight <= 1e-4) continue;
@@ -378,8 +457,22 @@ export class RoomFill {
         acc[at + 2] += light.color.b * light.weight;
         acc[at + 3] += light.weight;
         acc[at + 4] = Math.max(acc[at + 4], light.weight);
+
+        // Staged rather than written: a pool's strength is relative to the
+        // brightest lamp in its room, and that is only known once every lamp
+        // has been counted.
+        if (poolCount < MAX_POOLS && light.radius > 0) {
+          const to = poolCount * 5;
+          staged[to] = slot;
+          staged[to + 1] = light.position.x;
+          staged[to + 2] = light.position.z;
+          staged[to + 3] = light.radius;
+          staged[to + 4] = light.weight;
+          poolCount += 1;
+        }
       }
     }
+    this.writePools(staged, poolCount, acc);
 
     const out = this.uniform.value;
     let changed = false;
@@ -410,6 +503,31 @@ export class RoomFill {
     // Rewriting the edge colours walks every line vertex, so it happens on a
     // real change rather than on every frame the fill is recomputed.
     if (changed) this.onChange?.();
+  }
+
+  /**
+   * Publish the staged pools, packed from the front.
+   *
+   * Packed densely because the shader stops walking at the first empty slot,
+   * which is what keeps the cost of this proportional to the lamps that are on
+   * rather than to the size of the array.
+   */
+  private writePools(staged: Float32Array, count: number, acc: Float32Array): void {
+    const out = this.pools.value;
+    const gain = this.poolGain.value;
+    for (let i = 0; i < count; i += 1) {
+      const from = i * 5;
+      const slot = staged[from];
+      const peak = acc[slot * ACC_STRIDE + 4];
+      const to = i * 4;
+      out[to] = staged[from + 1];
+      out[to + 1] = staged[from + 2];
+      out[to + 2] = staged[from + 3];
+      out[to + 3] = slot + 1;
+      gain[i] = peak > 0 ? staged[from + 4] / peak : 0;
+    }
+    // One cleared slot is the terminator; the rest never gets read.
+    if (count < MAX_POOLS) out[count * 4 + 3] = 0;
   }
 
   /**
