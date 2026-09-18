@@ -29,8 +29,19 @@ import { darken, fallbackThemeFor, mixColors, type ThemeColors } from '@/ha/them
 
 /* --------------------------------------------------------------- constants */
 
-/** What an unknown or colourless bulb looks like. Warm, never clinical. */
-export const DEFAULT_LIGHT_KELVIN = 2700;
+/**
+ * What an unknown or colourless bulb looks like.
+ *
+ * 3200 K, not the 2700 K a warm-white LED actually is. A floorplan is not a
+ * photograph of a room: the tint lands on a *drawing*, over whatever colour the
+ * floor already is, and at 2700 K a lit room came out orange rather than lit.
+ * Warm enough that a lit room still reads as lamplight against the cool
+ * ambient, white enough that the colour reads as light rather than as paint.
+ *
+ * A bulb that reports its own colour temperature is unaffected; this is only
+ * the fallback for one that says nothing.
+ */
+export const DEFAULT_LIGHT_KELVIN = 3200;
 
 /** HA's own defaults when a light does not advertise its colour-temp range. */
 const DEFAULT_MIN_KELVIN = 2000;
@@ -97,7 +108,9 @@ function normalise(rgb: RGB): RGB | null {
 function fromKelvin(kelvin: number): ColorResult {
   const k = clamp(kelvin, 1000, 12000);
   const linear = rgb255ToLinear(kelvinToRgb255(k));
-  return { color: normalise(linear) ?? [1, 0.72, 0.44], kelvin: k };
+  // The fallback of the fallback, for a kelvin table that somehow produced
+  // nothing: the same warm white the default anchors on, not a deeper one.
+  return { color: normalise(linear) ?? [1, 0.82, 0.65], kelvin: k };
 }
 
 /** Fresh object every call: the engine is free to keep or mutate what it gets. */

@@ -4,6 +4,7 @@ import { createMockHass } from '@/dev/mock-hass';
 import type { PlacedEntity } from '@/types/config';
 import type { HassEntity } from '@/types/hass';
 import {
+  DEFAULT_LIGHT_KELVIN,
   diffStates,
   iconFor,
   isActiveState,
@@ -14,6 +15,7 @@ import {
   xyToRgb255,
 } from '@/ha/state-mapper';
 import { FALLBACK_THEME_DARK } from '@/ha/theme';
+import { kelvinToRgb255, rgb255ToLinear } from '@/util/color';
 
 /* --------------------------------------------------------------- fixtures */
 
@@ -243,13 +245,31 @@ describe('toLightSample colour modes', () => {
     expect(sample.kelvin).toBeLessThan(3300);
   });
 
-  it('falls back to warm 2700 K for a colourless light', () => {
+  it('falls back to the default warm white for a colourless light', () => {
     const sample = toLightSample(
       entity('light.a', 'on', { color_mode: 'onoff' }),
       placed('light.a'),
     );
-    expect(sample.kelvin).toBe(2700);
+    // Against the constant, not a number: the exact temperature is a look and
+    // has been retuned before. What must hold is that it is still warm.
+    expect(sample.kelvin).toBe(DEFAULT_LIGHT_KELVIN);
     expect(sample.color[0]).toBeGreaterThan(sample.color[2]);
+  });
+
+  it('keeps the default white enough to read as light rather than as orange', () => {
+    const sample = toLightSample(
+      entity('light.a', 'on', { color_mode: 'onoff' }),
+      placed('light.a'),
+    );
+
+    // Against the 2700 K of a warm-white bulb rather than against a number:
+    // what matters is the direction. The colour is normalised on its brightest
+    // channel, so red is 1 and blue is what is left of the white.
+    const bulb = rgb255ToLinear(kelvinToRgb255(2700));
+    const bulbBlue = bulb[2] / Math.max(bulb[0], bulb[1], bulb[2]);
+    expect(sample.color[2], 'whiter than a 2700 K bulb').toBeGreaterThan(bulbBlue);
+    // …and still a lamp, not a surgery.
+    expect(sample.color[2], 'still warm').toBeLessThan(1);
   });
 
   it('degrades malformed attributes to warm white instead of NaN', () => {
@@ -266,7 +286,7 @@ describe('toLightSample colour modes', () => {
       placed('light.a'),
     );
     expectFinite(sample.color);
-    expect(sample.kelvin).toBe(2700);
+    expect(sample.kelvin).toBe(DEFAULT_LIGHT_KELVIN);
   });
 
   it('normalises so brightness is never applied twice', () => {
