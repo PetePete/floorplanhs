@@ -38,6 +38,16 @@ const ROOM_ATTRIBUTE = 'fpRoom';
  */
 const LIT_MIX = 0.85;
 
+/**
+ * How much of a lit room's colour the line along the top of its wall keeps.
+ *
+ * The rest of the drawing is lines, so its topmost line is the one the eye
+ * follows around a room -- and taken to full strength it reads as a coloured
+ * band drawn around the ceiling rather than as a room with a lamp on in it.
+ * A quarter leaves the room lit all the way round without the band.
+ */
+const LIT_TOP_KEEP = 0.25;
+
 export class EdgeOverlay {
   private readonly group = new THREE.Group();
   private readonly material: THREE.LineBasicMaterial;
@@ -359,20 +369,26 @@ export class EdgeOverlay {
     for (const lines of this.byLevel.values()) {
       const color = lines.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
       const room = lines.geometry.getAttribute(ROOM_ATTRIBUTE) as THREE.BufferAttribute | undefined;
+      const position = lines.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
       if (!color || !room) continue;
 
       for (let i = 0; i < color.count; i += 1) {
         const slot = room.getX(i) - 1;
         const level = slot >= 0 && this.rooms ? this.rooms.levelInto(slot, lit) : 0;
         if (level > 0) {
+          // The same curve the room wash fades on, so the surface of a wall and
+          // the line along the top of it agree about where the light stops.
+          const fade =
+            position && this.rooms ? this.rooms.litFalloffAt(slot, position.getY(i)) : 1;
+          const height = LIT_TOP_KEEP + (1 - LIT_TOP_KEEP) * fade;
           // On a light ground the lamp's near-white hue would pull the line
           // *towards* the paper; deepened, it pulls away from it instead.
           lit.multiplyScalar(this.rooms?.litScale ?? 1);
           color.setXYZ(
             i,
-            this.ink.r + (lit.r - this.ink.r) * LIT_MIX * level,
-            this.ink.g + (lit.g - this.ink.g) * LIT_MIX * level,
-            this.ink.b + (lit.b - this.ink.b) * LIT_MIX * level,
+            this.ink.r + (lit.r - this.ink.r) * LIT_MIX * level * height,
+            this.ink.g + (lit.g - this.ink.g) * LIT_MIX * level * height,
+            this.ink.b + (lit.b - this.ink.b) * LIT_MIX * level * height,
           );
         } else {
           color.setXYZ(i, this.ink.r, this.ink.g, this.ink.b);

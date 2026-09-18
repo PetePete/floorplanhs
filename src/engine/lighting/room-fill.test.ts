@@ -760,6 +760,38 @@ describe('wall bounds', () => {
     fill.dispose();
   });
 
+  it('lets the light go as it climbs, the same way for the wash and the lines', () => {
+    // One curve, two consumers: the wall wash reads it in the shader and the
+    // edge overlay reads it in TypeScript. If they disagreed, the surface of a
+    // wall and the line along the top of it would stop at different heights.
+    const fill = fresh();
+    const slot = fill.slotAt(-1.5, 1.2, 0);
+    expect(slot).toBeGreaterThanOrEqual(0);
+
+    const span = (fill as unknown as { roomY: { value: Float32Array } }).roomY.value;
+    const floor = span[slot * 2];
+    const ceiling = span[slot * 2 + 1];
+
+    expect(fill.litFalloffAt(slot, floor), 'full at the floor').toBeCloseTo(1, 5);
+    expect(fill.litFalloffAt(slot, ceiling), 'gone at the ceiling').toBeCloseTo(0, 5);
+    // …and on the way up it only ever loses.
+    let previous = 1;
+    for (let i = 0; i <= 10; i += 1) {
+      const here = fill.litFalloffAt(slot, floor + ((ceiling - floor) * i) / 10);
+      expect(here).toBeLessThanOrEqual(previous + 1e-9);
+      previous = here;
+    }
+    fill.dispose();
+  });
+
+  it('keeps a line lit when it has no room to measure against', () => {
+    // A slot the index does not know is not a reason to drop a colour.
+    const fill = fresh();
+    expect(fill.litFalloffAt(-1, 1)).toBe(1);
+    expect(fill.litFalloffAt(999, 1)).toBe(1);
+    fill.dispose();
+  });
+
   it('lights a wall on one side only', () => {
     // The rule that stops a room printing its near wall through itself. Both
     // faces of every wall are in the overlay, so the shader has to be the thing

@@ -46,6 +46,16 @@ import * as THREE from 'three';
 import type { LevelDefinition } from '@/types/config';
 import { pointInTriangles } from '@/util/math';
 
+/** GLSL's, so the shader and the edge lines cannot drift apart. */
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
 /**
  * Rooms per model. Sized to cover a large house; the uniform array costs
  * MAX_ROOMS * 3 floats whether or not they are used, and beyond this the
@@ -165,6 +175,14 @@ export interface RoomFillSource {
   roomNameAt(x: number, y: number, z: number, level?: string | null): string | null;
   /** Current fill of a slot into `out`; returns its 0..1 level, 0 when dark. */
   levelInto(slot: number, out: THREE.Color): number;
+  /**
+   * How much of a lit room's colour something at this height should take: 1
+   * down at the floor, falling to 0 at the ceiling.
+   *
+   * The wash and the edge lines share it so the surface of a wall and the line
+   * along the top of it cannot disagree about where the light stops.
+   */
+  litFalloffAt(slot: number, y: number): number;
 }
 
 /** One lamp's contribution, in linear RGB already scaled by its weight. */
@@ -728,6 +746,17 @@ export class RoomFill {
   /** How far a lit hue is taken below white; see `setGroundDark`. */
   get litScale(): number {
     return this.washTint.value;
+  }
+
+  /** See {@link RoomFillSource.litFalloffAt}. The curve the shader runs, in TS. */
+  litFalloffAt(slot: number, y: number): number {
+    const shape = this.shapes[slot];
+    if (!shape) return 1;
+    const ceiling = shape.maxY - LEVEL_SLACK_M;
+    const height = ceiling - shape.floorY;
+    if (!(height > 0)) return 1;
+    const up = clamp01((y - shape.floorY) / height);
+    return 1 - smoothstep(WALL_TOP_FADE_FROM, 1, up);
   }
 
   /** Lift each room's tint with its storey in the exploded view. */
