@@ -265,28 +265,35 @@ describe('fill overlay', () => {
     expect(wallVertices, 'wall vertices in the overlay').toBeGreaterThan(0);
     expect(top, 'the overlay reaches wall height').toBeGreaterThan(0.5);
 
-    // …and nothing else comes with them. Counted against the source meshes
-    // rather than measured in Y, because a wall runs the full height of its
-    // storey and so overlaps the ceiling slab it must not include: a ceiling is
-    // the one surface nobody looks at, and in a plan view it is all you would
-    // see of the storey below it. Every floor in this house has a room, so the
-    // implementation's "skip a roomless floor" branch does not move the count.
-    let expected = 0;
-    house.root.traverse((object) => {
-      const mesh = object as THREE.Mesh;
-      if (!mesh.isMesh || !mesh.geometry) return;
-      const part = mesh.userData.part;
-      if (part !== 'floor' && part !== 'walls') return;
-      const index = mesh.geometry.getIndex();
-      expected += index ? index.count : mesh.geometry.getAttribute('position').count;
-    });
-    expect(position.count, 'the overlay is the floors and the walls, exactly').toBe(expected);
+    // …and nothing else comes with them. Counted per part against the source
+    // meshes rather than measured in Y, because a wall runs the full height of
+    // its storey and so overlaps the ceiling slab it must not include: a
+    // ceiling is the one surface nobody looks at, and in a plan view it is all
+    // you would see of the storey below it.
+    const sourceVertices = (part: string): number => {
+      let total = 0;
+      house.root.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.geometry || mesh.userData.part !== part) return;
+        const index = mesh.geometry.getIndex();
+        total += index ? index.count : mesh.geometry.getAttribute('position').count;
+      });
+      return total;
+    };
+
+    // Every floor of this house has a room, so all of them come across whole.
+    expect(position.count - wallVertices, 'every floor').toBe(sourceVertices('floor'));
+    // The walls come across in part: the outer faces are dropped at build time.
+    expect(wallVertices % 3, 'whole triangles').toBe(0);
+    expect(wallVertices).toBeLessThan(sourceVertices('walls'));
+    // Which together leave no room for a ceiling to have crept in.
     fill.dispose();
   });
 
-  it('leaves the outer face of an exterior wall unlit', () => {
-    // It has no room to be lit by, and a house glowing from the garden is not
-    // what a floorplan is for. Slot 0 is the shader's "discard".
+  it('drops the outer face of an exterior wall instead of carrying it', () => {
+    // It has no room to be lit by -- a house glowing from the garden is not
+    // what a floorplan is for -- and that is half the wall geometry, so it is
+    // left out of the buffer rather than discarded per fragment.
     const fill = fresh();
     const mesh = overlay(fill)!;
     const position = mesh.geometry.getAttribute('position');
@@ -294,10 +301,14 @@ describe('fill overlay', () => {
     const walls = mesh.geometry.getAttribute('fpWall');
 
     let unroomed = 0;
+    let wallVertices = 0;
     for (let i = 0; i < position.count; i += 1) {
-      if (walls.getX(i) > 0.5 && rooms.getX(i) < 0.5) unroomed += 1;
+      if (walls.getX(i) < 0.5) continue;
+      wallVertices += 1;
+      if (rooms.getX(i) < 0.5) unroomed += 1;
     }
-    expect(unroomed, 'wall vertices outside every room').toBeGreaterThan(0);
+    expect(wallVertices, 'walls in the overlay').toBeGreaterThan(0);
+    expect(unroomed, 'wall geometry belonging to no room').toBe(0);
     fill.dispose();
   });
 
@@ -715,10 +726,12 @@ describe('wall bounds', () => {
     fill.dispose();
   });
 
-  it('covers the wall faces that belong to a room', () => {
-    // Every wall vertex the overlay attributes to a room has to fall inside
-    // that room's footprint, or the mask would bite into the face it exists to
-    // keep. A face sits a few centimetres inside the room it looks at.
+  it('attributes a wall triangle by its middle, which is inside the room', () => {
+    // Per triangle, not per vertex: a wall's corner vertices sit at the
+    // *building's* corner, outside the room in the perpendicular axis, and the
+    // room is flat across a triangle -- so one such corner as the provoking
+    // vertex would unlight the whole triangle. A centroid is in the middle of a
+    // face by construction and never at a corner of anything.
     const fill = fresh();
     const mesh = overlay(fill);
     const position = mesh.geometry.getAttribute('position');
@@ -727,21 +740,25 @@ describe('wall bounds', () => {
     const bounds = boundsOf(fill);
 
     let checked = 0;
-    for (let i = 0; i < position.count; i += 1) {
+    for (let i = 0; i + 2 < position.count; i += 3) {
       if (walls.getX(i) < 0.5) continue;
       const slot = rooms.getX(i) - 1;
-      if (slot < 0) continue;
-      const x = position.getX(i);
-      const z = position.getZ(i);
+      expect(slot, 'every wall triangle has a room').toBeGreaterThanOrEqual(0);
+      // One room for the whole triangle, or the flat varying is a lie.
+      expect(rooms.getX(i + 1)).toBe(rooms.getX(i));
+      expect(rooms.getX(i + 2)).toBe(rooms.getX(i));
+
+      const x = (position.getX(i) + position.getX(i + 1) + position.getX(i + 2)) / 3;
+      const z = (position.getZ(i) + position.getZ(i + 1) + position.getZ(i + 2)) / 3;
       const inside =
         x >= bounds[slot * 4] - 1e-3 &&
         x <= bounds[slot * 4 + 2] + 1e-3 &&
         z >= bounds[slot * 4 + 1] - 1e-3 &&
         z <= bounds[slot * 4 + 3] + 1e-3;
-      expect(inside, `wall vertex ${x}, ${z} inside room ${slot}`).toBe(true);
+      expect(inside, 'wall triangle inside its room').toBe(true);
       checked += 1;
     }
-    expect(checked, 'wall vertices with a room').toBeGreaterThan(0);
+    expect(checked, 'wall triangles with a room').toBeGreaterThan(0);
     fill.dispose();
   });
 
@@ -799,7 +816,10 @@ describe('wall bounds', () => {
     // since which face that is changes as the camera moves.
     const fill = fresh();
     const source = (overlay(fill).material as THREE.ShaderMaterial).fragmentShader;
-    expect(source).toContain('if (wall && towards <= 0.0) discard;');
+    expect(source).toContain('if (wall && turned <= 0.0) discard;');
+    // …and turned in rather than switched on, or a wall pops as the house turns.
+    expect(source).toContain('smoothstep(0.0, 0.3, towards)');
+    expect(source).toContain('* turned');
     // …and the floor keeps its fraction, which is a different question.
     expect(source).toContain('towards > 0.0 ? 1.0 :');
     fill.dispose();

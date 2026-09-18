@@ -115,6 +115,20 @@ const WALL_BOUNDS_FEATHER_M = 0.3;
  */
 const WALL_TOP_FADE_FROM = 0.45;
 
+/**
+ * How square-on a wall has to be turned before its light is at full strength.
+ *
+ * A hard front/back test is a switch, and the card draws an axonometric: the
+ * view direction is the same everywhere, so a whole wall crosses that switch at
+ * once and pops from lit to dark as the house is turned. Worse near the top of
+ * the orbit, where a vertical wall sits within a few degrees of edge-on and the
+ * smallest move flips it.
+ *
+ * A wall seen edge-on has almost no surface facing you anyway, so fading it in
+ * over the first few degrees costs nothing and turns the switch into a turn.
+ */
+const WALL_FACING_FADE = 0.3;
+
 /** Vertex attribute holding the 1-based room index; 0 means "no room". */
 const ROOM_ATTRIBUTE = 'fpRoom';
 
@@ -367,12 +381,14 @@ void main() {
   // where the wall itself paints nothing, it is the only thing you see.
   //
   // What survives is the far wall of the room, whose lit face is turned towards
-  // you. Which is the wall you would see lit if you took the near one away, and
-  // taking the near one away is exactly what this drawing does.
-  if (wall && towards <= 0.0) discard;
+  // you -- the wall you would see lit if you took the near one away, and taking
+  // the near one away is exactly what this drawing does. Faded in rather than
+  // switched on; see WALL_FACING_FADE.
+  float turned = smoothstep(0.0, ${WALL_FACING_FADE}, towards);
+  if (wall && turned <= 0.0) discard;
 
   float facing = towards > 0.0 ? 1.0 : ${WASH_BACKFACE};
-  float surface = wall ? ${WASH_WALL_SCALE} * fpWallMix * bounded : 1.0;
+  float surface = wall ? ${WASH_WALL_SCALE} * fpWallMix * bounded * turned : 1.0;
   // Normalise the hue out of the level so a dim lamp tints rather than greys.
   gl_FragColor = vec4(
     fill / level * fpWashTint,
@@ -484,6 +500,7 @@ export class RoomFill {
 
     const vertex = new THREE.Vector3();
     const normal = new THREE.Vector3();
+    const centroid = new THREE.Vector3();
 
     root.traverse((object) => {
       const mesh = object as THREE.Mesh;
@@ -493,10 +510,16 @@ export class RoomFill {
       const isWall = part === 'walls';
       if (part !== 'floor' && !isWall) return;
 
-      // A floor answers for all of its vertices at once; a wall answers for
-      // none of them. Its two faces look into two different rooms, so each
-      // vertex is resolved on its own — the same per-vertex test the edge
-      // overlay runs, and for the same reason.
+      // A floor answers for all of its vertices at once. A wall answers for none
+      // of them, and cannot be asked vertex by vertex either: a wall's corner
+      // vertices sit at the *building's* corner, outside the room in the
+      // perpendicular axis, and the room index says so itself. The room is
+      // flat across a triangle, so one such corner as the provoking vertex
+      // unlights the whole triangle -- a wedge of dark wall split along the
+      // triangulation, which is not a shape anything in a house has.
+      //
+      // So a wall is asked once per triangle, at the centroid. A centroid is in
+      // the middle of a face by construction, never at a corner of anything.
       const declared = isWall ? -1 : this.slotForMesh(mesh);
       if (!isWall && declared < 0) return;
       const level = typeof mesh.userData.level === 'string' ? mesh.userData.level : null;
@@ -508,25 +531,36 @@ export class RoomFill {
       const index = geometry.getIndex();
       const count = index ? index.count : position.count;
 
-      for (let i = 0; i < count; i += 1) {
-        const at = index ? index.getX(i) : i;
-        vertex.fromBufferAttribute(position, at).applyMatrix4(mesh.matrixWorld);
+      for (let i = 0; i + 2 < count; i += 3) {
+        const at0 = index ? index.getX(i) : i;
+        const at1 = index ? index.getX(i + 1) : i + 1;
+        const at2 = index ? index.getX(i + 2) : i + 2;
 
-        // Outside every room: the outer face of an exterior wall, which has no
-        // room to be lit by. Slot 0 is discarded by the shader, so the wall
-        // stays dark from the garden — which is what it is.
-        const slot = isWall
-          ? this.slotAt(vertex.x, vertex.y, vertex.z, level)
-          : declared;
+        let slot = declared;
+        if (isWall) {
+          centroid.set(0, 0, 0);
+          for (const at of [at0, at1, at2]) {
+            centroid.add(vertex.fromBufferAttribute(position, at).applyMatrix4(mesh.matrixWorld));
+          }
+          centroid.multiplyScalar(1 / 3);
+          slot = this.slotAt(centroid.x, centroid.y, centroid.z, level);
+          // The outer face of an exterior wall belongs to no room and has
+          // nothing to be lit by. Dropped here rather than discarded per
+          // fragment: it is half the wall geometry in the overlay.
+          if (slot < 0) continue;
+        }
 
-        rooms.push(slot + 1);
-        walls.push(isWall ? 1 : 0);
-        positions.push(vertex.x, vertex.y, vertex.z);
-        if (source) {
-          normal.fromBufferAttribute(source, at).transformDirection(mesh.matrixWorld);
-          normals.push(normal.x, normal.y, normal.z);
-        } else {
-          normals.push(0, 1, 0);
+        for (const at of [at0, at1, at2]) {
+          vertex.fromBufferAttribute(position, at).applyMatrix4(mesh.matrixWorld);
+          rooms.push(slot + 1);
+          walls.push(isWall ? 1 : 0);
+          positions.push(vertex.x, vertex.y, vertex.z);
+          if (source) {
+            normal.fromBufferAttribute(source, at).transformDirection(mesh.matrixWorld);
+            normals.push(normal.x, normal.y, normal.z);
+          } else {
+            normals.push(0, 1, 0);
+          }
         }
       }
     });
