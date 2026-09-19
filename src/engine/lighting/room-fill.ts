@@ -100,6 +100,42 @@ const WASH_WALL_SCALE = 0.62;
 const WALL_BOUNDS_FEATHER_M = 0.3;
 
 /**
+ * How small a piece of wall is cut before the overlay stops asking which room
+ * it faces, in metres.
+ *
+ * A wall face arrives as two triangles spanning the whole wall, and a triangle
+ * can only belong to one room -- the room is flat across it. So a wall running
+ * past the end of the room it was attributed to went on being lit for as far as
+ * the triangle reached, and no clamp against a *bounding box* can stop that: a
+ * room's box is bigger than the room wherever the room is not a rectangle, and
+ * few rooms are.
+ *
+ * Cutting happens only where it settles something -- see `attributeWall`. A
+ * face standing wholly inside one room stays the two triangles it arrived as,
+ * however large; only a stretch that crosses a boundary is cut, down to this,
+ * which puts the edge of the light within half of it. Splitting every wall to a
+ * fixed grid instead took a two-room test house from 36 vertices to 6732, and
+ * would have done far worse to a real one.
+ */
+const WALL_MIN_CELL_M = 0.35;
+
+/** Stops a degenerate triangle from splitting forever. */
+const WALL_SPLIT_DEPTH = 8;
+
+/**
+ * How far a corner is stepped towards the middle of its own triangle before the
+ * room index is asked about it, in metres.
+ *
+ * A wall's corner vertices sit at the *building's* corner, outside the room in
+ * the perpendicular axis -- the room index says so in its own header. Asked
+ * where they are, they answer "no room", and a face lying entirely within one
+ * room looks as though it straddles a boundary. A few centimetres towards the
+ * middle of the face is enough to get off the corner and nowhere near enough to
+ * leave the room.
+ */
+const WALL_PROBE_INSET_M = 0.12;
+
+/**
  * How far up a wall the tint holds before it starts to go, as a fraction of the
  * storey height.
  *
@@ -134,6 +170,10 @@ const ROOM_ATTRIBUTE = 'fpRoom';
 
 /** Vertex attribute flagging a wall, which is lit in three dimensions. */
 const WALL_ATTRIBUTE = 'fpWall';
+
+/** Reused by `attributeWall`, which runs once per piece of every wall at load. */
+const scratchCentroid = new THREE.Vector3();
+const scratchProbe = new THREE.Vector3();
 
 /** Rooms are open at the top of their storey; slabs sit slightly outside it. */
 const LEVEL_SLACK_M = 0.12;
@@ -322,9 +362,11 @@ void main() {
   // without this the whole face lights up when either room does, and the light
   // crosses a wall that is standing right there.
   //
-  // The test is the room's footprint rather than its outline, so an L-shaped
-  // room still lights the wall across the inside of its own notch. That is a
-  // corner too many, not a room too many, and it costs one vec4.
+  // A backstop, not the real test. The wall is cut into pieces small enough to
+  // be attributed against the room's actual outline before it ever reaches the
+  // GPU (see WALL_MIN_CELL_M); this catches the half-cell left over. A
+  // footprint is all a fragment can afford -- an outline is a triangle soup,
+  // and it is not going on the GPU for this.
   float bounded = 1.0;
   if (wall) {
     vec4 b = fpRoomBounds[index];
@@ -498,9 +540,16 @@ export class RoomFill {
     const rooms: number[] = [];
     const walls: number[] = [];
 
-    const vertex = new THREE.Vector3();
     const normal = new THREE.Vector3();
-    const centroid = new THREE.Vector3();
+
+    const emit = (triangle: readonly THREE.Vector3[], slot: number, isWall: boolean): void => {
+      for (const corner of triangle) {
+        rooms.push(slot + 1);
+        walls.push(isWall ? 1 : 0);
+        positions.push(corner.x, corner.y, corner.z);
+        normals.push(normal.x, normal.y, normal.z);
+      }
+    };
 
     root.traverse((object) => {
       const mesh = object as THREE.Mesh;
@@ -536,32 +585,25 @@ export class RoomFill {
         const at1 = index ? index.getX(i + 1) : i + 1;
         const at2 = index ? index.getX(i + 2) : i + 2;
 
-        let slot = declared;
-        if (isWall) {
-          centroid.set(0, 0, 0);
-          for (const at of [at0, at1, at2]) {
-            centroid.add(vertex.fromBufferAttribute(position, at).applyMatrix4(mesh.matrixWorld));
-          }
-          centroid.multiplyScalar(1 / 3);
-          slot = this.slotAt(centroid.x, centroid.y, centroid.z, level);
-          // The outer face of an exterior wall belongs to no room and has
-          // nothing to be lit by. Dropped here rather than discarded per
-          // fragment: it is half the wall geometry in the overlay.
-          if (slot < 0) continue;
+        // One normal for the triangle, read once. A wall is a box and a floor
+        // is a slab, so the three vertices of either agree -- there is nothing
+        // to interpolate, and the pieces a wall is cut into can all be handed
+        // the same one.
+        if (source) {
+          normal.fromBufferAttribute(source, at0).transformDirection(mesh.matrixWorld);
+        } else {
+          normal.set(0, 1, 0);
         }
 
+        const corners: THREE.Vector3[] = [];
         for (const at of [at0, at1, at2]) {
-          vertex.fromBufferAttribute(position, at).applyMatrix4(mesh.matrixWorld);
-          rooms.push(slot + 1);
-          walls.push(isWall ? 1 : 0);
-          positions.push(vertex.x, vertex.y, vertex.z);
-          if (source) {
-            normal.fromBufferAttribute(source, at).transformDirection(mesh.matrixWorld);
-            normals.push(normal.x, normal.y, normal.z);
-          } else {
-            normals.push(0, 1, 0);
-          }
+          corners.push(
+            new THREE.Vector3().fromBufferAttribute(position, at).applyMatrix4(mesh.matrixWorld),
+          );
         }
+
+        if (isWall) this.attributeWall(corners[0], corners[1], corners[2], level, emit);
+        else emit(corners, declared, false);
       }
     });
 
@@ -735,6 +777,77 @@ export class RoomFill {
     // Rewriting the edge colours walks every line vertex, so it happens on a
     // real change rather than on every frame the fill is recomputed.
     if (changed) this.onChange?.();
+  }
+
+  /**
+   * Work out which room a piece of wall faces, cutting it up only where that
+   * cannot be answered for the whole of it at once.
+   *
+   * The test is the room's real outline, run on the CPU where the floor
+   * polygons already live, so the lit stretch of a wall follows the room itself
+   * rather than the box around it. A face whose middle and corners all agree is
+   * emitted whole however large it is; one that straddles a boundary is halved
+   * through its longest edge and each half asked again, down to
+   * {@link WALL_MIN_CELL_M}.
+   *
+   * Pieces belonging to no room are dropped rather than handed to the shader to
+   * discard: the outer faces of exterior walls and the far stretch of every
+   * shared wall are most of the wall geometry in a model, and none of it could
+   * ever be drawn.
+   */
+  private attributeWall(
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+    c: THREE.Vector3,
+    level: string | null,
+    emit: (triangle: readonly THREE.Vector3[], slot: number, isWall: boolean) => void,
+    depth = 0,
+  ): void {
+    const middle = scratchCentroid.copy(a).add(b).add(c).multiplyScalar(1 / 3);
+    const here = this.slotAt(middle.x, middle.y, middle.z, level);
+
+    const ab = a.distanceTo(b);
+    const bc = b.distanceTo(c);
+    const ca = c.distanceTo(a);
+    const longest = Math.max(ab, bc, ca);
+
+    if (longest > WALL_MIN_CELL_M && depth < WALL_SPLIT_DEPTH) {
+      const agreed =
+        this.probeSlot(a, middle, level) === here &&
+        this.probeSlot(b, middle, level) === here &&
+        this.probeSlot(c, middle, level) === here;
+      if (!agreed) {
+        // Through the midpoint of the longest edge, which keeps the halves well
+        // shaped however thin the triangle was. Cut into splinters instead,
+        // their middles would line up down the face and answer the room
+        // question no better than the whole triangle did.
+        if (longest === ab) {
+          const m = a.clone().add(b).multiplyScalar(0.5);
+          this.attributeWall(a, m, c, level, emit, depth + 1);
+          this.attributeWall(m, b, c, level, emit, depth + 1);
+        } else if (longest === bc) {
+          const m = b.clone().add(c).multiplyScalar(0.5);
+          this.attributeWall(a, b, m, level, emit, depth + 1);
+          this.attributeWall(a, m, c, level, emit, depth + 1);
+        } else {
+          const m = c.clone().add(a).multiplyScalar(0.5);
+          this.attributeWall(a, b, m, level, emit, depth + 1);
+          this.attributeWall(m, b, c, level, emit, depth + 1);
+        }
+        return;
+      }
+    }
+
+    if (here < 0) return;
+    emit([a, b, c], here, true);
+  }
+
+  /** The room at a corner, asked a few centimetres in. See WALL_PROBE_INSET_M. */
+  private probeSlot(corner: THREE.Vector3, middle: THREE.Vector3, level: string | null): number {
+    const reach = corner.distanceTo(middle);
+    const t = reach > 0 ? Math.min(0.5, WALL_PROBE_INSET_M / reach) : 0;
+    const probe = scratchProbe.copy(corner).lerp(middle, t);
+    return this.slotAt(probe.x, probe.y, probe.z, level);
   }
 
   /**

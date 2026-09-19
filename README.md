@@ -294,8 +294,10 @@ spot under the bulb and leaves the corners dark.
   exterior wall belongs to no room and stays dark — a house that glowed from
   the garden is not what a floorplan is for. Ceilings stay out altogether.
   A shared wall is lit only across the room it belongs to: walls are merged
-  into one mesh per storey and one face can run the length of two rooms, so
-  each is clamped to its room's footprint instead of lighting end to end.
+  into one mesh per storey and one face can run the length of two rooms, so the
+  overlay cuts a face up where it crosses a boundary and asks about each piece
+  against the room's real outline. The cutting only happens where it settles
+  something — a wall standing wholly inside one room is left as it came.
   Only the face the lamp is on is drawn, so a room cannot print its near wall
   over itself — what you see lit is the far wall, which is the one you would
   see if the near wall were taken away. The tint holds through the lower part

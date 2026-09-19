@@ -281,12 +281,16 @@ describe('fill overlay', () => {
       return total;
     };
 
-    // Every floor of this house has a room, so all of them come across whole.
-    expect(position.count - wallVertices, 'every floor').toBe(sourceVertices('floor'));
-    // The walls come across in part: the outer faces are dropped at build time.
+    // Every floor of this house has a room, so all of them come across whole --
+    // and nothing else does, which is where the ceilings are ruled out. Walls
+    // are counted separately because they no longer arrive as they left: the
+    // stretches that cross a room boundary are cut up, and the ones facing no
+    // room at all are dropped.
+    expect(position.count - wallVertices, 'the floors, and only the floors').toBe(
+      sourceVertices('floor'),
+    );
+    expect(wallVertices, 'walls in the overlay').toBeGreaterThan(0);
     expect(wallVertices % 3, 'whole triangles').toBe(0);
-    expect(wallVertices).toBeLessThan(sourceVertices('walls'));
-    // Which together leave no room for a ceiling to have crept in.
     fill.dispose();
   });
 
@@ -726,12 +730,13 @@ describe('wall bounds', () => {
     fill.dispose();
   });
 
-  it('attributes a wall triangle by its middle, which is inside the room', () => {
+  it('cuts a wall until every piece of it stands in one room', () => {
     // Per triangle, not per vertex: a wall's corner vertices sit at the
     // *building's* corner, outside the room in the perpendicular axis, and the
     // room is flat across a triangle -- so one such corner as the provoking
     // vertex would unlight the whole triangle. A centroid is in the middle of a
-    // face by construction and never at a corner of anything.
+    // face by construction and never at a corner of anything. Where a face
+    // crosses a boundary it is halved until the pieces agree.
     const fill = fresh();
     const mesh = overlay(fill);
     const position = mesh.geometry.getAttribute('position');
@@ -750,11 +755,14 @@ describe('wall bounds', () => {
 
       const x = (position.getX(i) + position.getX(i + 1) + position.getX(i + 2)) / 3;
       const z = (position.getZ(i) + position.getZ(i + 1) + position.getZ(i + 2)) / 3;
+      // The room index accepts a hit within EDGE_TOLERANCE_M of a polygon, so a
+      // middle may sit that far outside the box the polygon is inside of.
+      const slack = 0.05;
       const inside =
-        x >= bounds[slot * 4] - 1e-3 &&
-        x <= bounds[slot * 4 + 2] + 1e-3 &&
-        z >= bounds[slot * 4 + 1] - 1e-3 &&
-        z <= bounds[slot * 4 + 3] + 1e-3;
+        x >= bounds[slot * 4] - slack &&
+        x <= bounds[slot * 4 + 2] + slack &&
+        z >= bounds[slot * 4 + 1] - slack &&
+        z <= bounds[slot * 4 + 3] + slack;
       expect(inside, 'wall triangle inside its room').toBe(true);
       checked += 1;
     }
@@ -822,6 +830,31 @@ describe('wall bounds', () => {
     expect(source).toContain('* turned');
     // …and the floor keeps its fraction, which is a different question.
     expect(source).toContain('towards > 0.0 ? 1.0 :');
+    fill.dispose();
+  });
+
+  it('cuts only where cutting settles something', () => {
+    // The whole point of asking before cutting. A fixed grid over every wall
+    // took this house from 36 wall vertices to 6732; the walls that stand
+    // wholly inside one room have no reason to be touched at all.
+    const fill = fresh();
+    const mesh = overlay(fill);
+    const walls = mesh.geometry.getAttribute('fpWall');
+    let wallVertices = 0;
+    for (let i = 0; i < walls.count; i += 1) if (walls.getX(i) > 0.5) wallVertices += 1;
+
+    let source = 0;
+    house.root.traverse((object) => {
+      const m = object as THREE.Mesh;
+      if (!m.isMesh || !m.geometry || m.userData.part !== 'walls') return;
+      const index = m.geometry.getIndex();
+      source += index ? index.count : m.geometry.getAttribute('position').count;
+    });
+
+    // Every exterior wall of this house runs past both rooms, so there is real
+    // cutting to do -- but nothing like the cost of cutting everything.
+    expect(wallVertices).toBeGreaterThan(source / 4);
+    expect(wallVertices, 'cut where it matters, not everywhere').toBeLessThan(source * 15);
     fill.dispose();
   });
 
