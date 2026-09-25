@@ -8,6 +8,7 @@ import {
 } from '@/engine/model/sh3d/test-home';
 import {
   insideDistance,
+  WALL_BOUNDS_FEATHER_M,
   MAX_POOLS,
   MAX_ROOMS,
   outlineOf,
@@ -742,10 +743,10 @@ describe('wall bounds', () => {
       }
       const d = inside.getX(i);
       expect(Number.isFinite(d), 'a real distance').toBe(true);
-      // The wall face *is* the room's outline, give or take the thickness of
-      // the wall, so a vertex far from it would mean the measurement is being
-      // taken against something else.
-      expect(Math.abs(d), 'measured against the outline the wall stands on').toBeLessThan(2);
+      // No tight bound: a piece of shared wall is handed to its neighbour as
+      // well, and that copy's far corners are legitimately metres outside the
+      // room measuring them. House-scale is all this can say.
+      expect(Math.abs(d), 'a distance within the house').toBeLessThan(50);
       lowest = Math.min(lowest, d);
       highest = Math.max(highest, d);
       measured += 1;
@@ -778,6 +779,38 @@ describe('wall bounds', () => {
       // Segments of four numbers, and a room is at least a triangle.
       expect(shape.outline.length % 4).toBe(0);
       expect(shape.outline.length / 4).toBeGreaterThanOrEqual(3);
+    }
+    fill.dispose();
+  });
+
+  it('gives every room enough wall to finish fading on', () => {
+    // The defect this exists to catch: a wall between two rooms is one
+    // surface, and if each room is given only the stretch it stands on, its
+    // light stops dead on the boundary at whatever strength it had. A hard
+    // full-brightness edge down the middle of a shared wall -- which is most
+    // of the walls in a house.
+    //
+    // So every room's wall geometry has to reach at least a full feather past
+    // its own outline, or the fade cannot get to zero before the geometry
+    // runs out.
+    const fill = fresh();
+    const mesh = overlay(fill);
+    const rooms = mesh.geometry.getAttribute('fpRoom');
+    const walls = mesh.geometry.getAttribute('fpWall');
+    const inside = mesh.geometry.getAttribute('fpInside');
+
+    const deepest = new Map<number, number>();
+    for (let i = 0; i < rooms.count; i += 1) {
+      if (walls.getX(i) < 0.5) continue;
+      const slot = rooms.getX(i) - 1;
+      deepest.set(slot, Math.min(deepest.get(slot) ?? Infinity, inside.getX(i)));
+    }
+
+    expect(deepest.size, 'rooms with wall geometry').toBeGreaterThan(1);
+    for (const [slot, reach] of deepest) {
+      expect(reach, `room ${slot} reaches past its own outline`).toBeLessThanOrEqual(
+        -WALL_BOUNDS_FEATHER_M,
+      );
     }
     fill.dispose();
   });
@@ -872,9 +905,12 @@ describe('wall bounds', () => {
     });
 
     // Every exterior wall of this house runs past both rooms, so there is real
-    // cutting to do -- but nothing like the cost of cutting everything.
+    // cutting to do -- and every piece of a shared wall is handed to both rooms
+    // that meet on it, so the count carries those copies too. Still nothing
+    // like the cost of cutting everything: a fixed grid over every wall took
+    // this fixture to 6732 vertices.
     expect(wallVertices).toBeGreaterThan(source / 4);
-    expect(wallVertices, 'cut where it matters, not everywhere').toBeLessThan(source * 15);
+    expect(wallVertices, 'cut where it matters, not everywhere').toBeLessThan(source * 25);
     fill.dispose();
   });
 

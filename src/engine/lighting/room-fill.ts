@@ -103,7 +103,7 @@ const WASH_WALL_SCALE = 0.62;
  * whatever value it had got down to, along the edge of the cut, which is the
  * staircase this fade exists to remove.
  */
-const WALL_BOUNDS_FEATHER_M = 0.15;
+export const WALL_BOUNDS_FEATHER_M = 0.15;
 
 /**
  * How small a piece of wall is cut before the overlay stops asking which room
@@ -183,6 +183,12 @@ const INSIDE_ATTRIBUTE = 'fpInside';
 /** Reused by `attributeWall`, which runs once per piece of every wall at load. */
 const scratchCentroid = new THREE.Vector3();
 const scratchProbe = new THREE.Vector3();
+const scratchMiddle = new THREE.Vector3();
+
+/** The middle of a triangle. Reused, so read it before calling again. */
+function middleOf(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3): THREE.Vector3 {
+  return scratchMiddle.copy(a).add(b).add(c).multiplyScalar(1 / 3);
+}
 
 /** Rooms are open at the top of their storey; slabs sit slightly outside it. */
 const LEVEL_SLACK_M = 0.12;
@@ -844,23 +850,9 @@ export class RoomFill {
     level: string | null,
     emit: (triangle: readonly THREE.Vector3[], slot: number, isWall: boolean) => void,
     depth = 0,
-    inherited = -1,
   ): void {
     const middle = scratchCentroid.copy(a).add(b).add(c).multiplyScalar(1 / 3);
-    let here = this.slotAt(middle.x, middle.y, middle.z, level);
-
-    // Just past the room this piece was cut off: keep it, attributed to the
-    // room it has just left, so the fade has something to fade *on*. Dropping
-    // it instead leaves the light stopping at the edge of the cut with nowhere
-    // to go, which is a staircase however smoothly it was shaded. The skirt is
-    // one feather wide and no wider -- the outer face of an exterior wall has
-    // no room behind it to inherit from and still goes.
-    if (here < 0 && inherited >= 0) {
-      const shape = this.shapes[inherited];
-      if (shape && insideDistance(shape, middle.x, middle.z) > -WALL_BOUNDS_FEATHER_M) {
-        here = inherited;
-      }
-    }
+    const here = this.slotAt(middle.x, middle.y, middle.z, level);
 
     const ab = a.distanceTo(b);
     const bc = b.distanceTo(c);
@@ -877,28 +869,77 @@ export class RoomFill {
         // shaped however thin the triangle was. Cut into splinters instead,
         // their middles would line up down the face and answer the room
         // question no better than the whole triangle did.
-        // The room this piece stands in is what its own pieces inherit when
-        // they fall just outside it.
-        const passed = here >= 0 ? here : inherited;
         if (longest === ab) {
           const m = a.clone().add(b).multiplyScalar(0.5);
-          this.attributeWall(a, m, c, level, emit, depth + 1, passed);
-          this.attributeWall(m, b, c, level, emit, depth + 1, passed);
+          this.attributeWall(a, m, c, level, emit, depth + 1);
+          this.attributeWall(m, b, c, level, emit, depth + 1);
         } else if (longest === bc) {
           const m = b.clone().add(c).multiplyScalar(0.5);
-          this.attributeWall(a, b, m, level, emit, depth + 1, passed);
-          this.attributeWall(a, m, c, level, emit, depth + 1, passed);
+          this.attributeWall(a, b, m, level, emit, depth + 1);
+          this.attributeWall(a, m, c, level, emit, depth + 1);
         } else {
           const m = c.clone().add(a).multiplyScalar(0.5);
-          this.attributeWall(a, b, m, level, emit, depth + 1, passed);
-          this.attributeWall(m, b, c, level, emit, depth + 1, passed);
+          this.attributeWall(a, b, m, level, emit, depth + 1);
+          this.attributeWall(m, b, c, level, emit, depth + 1);
         }
         return;
       }
     }
 
-    if (here < 0) return;
-    emit([a, b, c], here, true);
+    this.emitPiece(a, b, c, here, level, emit);
+  }
+
+  /**
+   * Hand one piece of wall to every room it reaches into, not only to the room
+   * it stands in.
+   *
+   * A wall between two rooms is one surface, and each room's light has to be
+   * able to die on it. Give the piece only to the room its middle falls in and
+   * the light stops dead on that room's boundary at whatever strength it had:
+   * the neighbour's geometry starts there, but it carries the *neighbour's*
+   * distance, so there is nothing for the first room to fade across. That is a
+   * hard full-brightness edge down the middle of a shared wall, and it was most
+   * of this house.
+   *
+   * So a piece belongs to its own room at full strength and to any room within
+   * a feather of it as well, each copy carrying its own distance. The far
+   * copy's fade completes inside the feather and the rest of it is fragments
+   * the shader throws away -- and when the neighbour is dark, the copy costs
+   * nothing at all, because an unlit room discards on its level.
+   */
+  private emitPiece(
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+    c: THREE.Vector3,
+    here: number,
+    level: string | null,
+    emit: (triangle: readonly THREE.Vector3[], slot: number, isWall: boolean) => void,
+  ): void {
+    if (here >= 0) emit([a, b, c], here, true);
+
+    // How far a copy could possibly be worth making: the piece's own size plus
+    // the feather. Used to reject most rooms without measuring anything.
+    const middle = middleOf(a, b, c);
+    const reach =
+      WALL_BOUNDS_FEATHER_M +
+      Math.max(a.distanceTo(middle), b.distanceTo(middle), c.distanceTo(middle));
+
+    for (let slot = 0; slot < this.shapes.length; slot += 1) {
+      if (slot === here) continue;
+      const shape = this.shapes[slot];
+      if (level && shape.level && shape.level !== level) continue;
+      if (middle.y < shape.minY || middle.y > shape.maxY) continue;
+      if (middle.x < shape.minX - reach || middle.x > shape.maxX + reach) continue;
+      if (middle.z < shape.minZ - reach || middle.z > shape.maxZ + reach) continue;
+
+      // Any corner within the feather is enough: a large piece reaching into
+      // the fade band by one edge still has to carry that band.
+      const near =
+        insideDistance(shape, a.x, a.z) > -WALL_BOUNDS_FEATHER_M ||
+        insideDistance(shape, b.x, b.z) > -WALL_BOUNDS_FEATHER_M ||
+        insideDistance(shape, c.x, c.z) > -WALL_BOUNDS_FEATHER_M;
+      if (near) emit([a, b, c], slot, true);
+    }
   }
 
   /** The room at a corner, asked a few centimetres in. See WALL_PROBE_INSET_M. */
