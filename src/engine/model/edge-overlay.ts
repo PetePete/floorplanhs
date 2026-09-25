@@ -36,6 +36,17 @@ const ROOM_ATTRIBUTE = 'fpRoom';
  * brightness. Not all the way: a line that abandons the ink entirely stops
  * reading as part of the same drawing.
  */
+/**
+ * How far a lit room's line is taken from the ink towards the light, at full
+ * strength. Scaled by `render.litEdges`; see `setLitStrength`.
+ *
+ * Set when the edge colour was the *only* way light could show in a drawing
+ * made of lines -- there were no pools then, and a room either coloured its
+ * outline or gave no sign at all. Now that the light lands on the floor and the
+ * walls where the lamp actually is, this is a second and much coarser answer to
+ * the same question, and whether it still earns its place is taste rather than
+ * information. Hence the setting.
+ */
 const LIT_MIX = 0.85;
 
 /**
@@ -53,6 +64,7 @@ export class EdgeOverlay {
   private readonly material: THREE.LineBasicMaterial;
   /** Base ink, as written into the vertex colours of every unlit line. */
   private readonly ink = new THREE.Color('#d6dbe2');
+  private litStrength = 1;
   private rooms: RoomFillSource | null = null;
   private hideCeilings = false;
   /** The exploded-view lift currently applied to the line groups. */
@@ -295,6 +307,17 @@ export class EdgeOverlay {
     }
   }
 
+  /**
+   * How much of a lit room's colour its lines take, 0..1. 0 leaves the drawing
+   * in one ink and lets the pools of light carry the lamp on their own.
+   */
+  setLitStrength(strength: number): void {
+    const next = strength < 0 ? 0 : strength > 1 ? 1 : strength;
+    if (this.litStrength === next) return;
+    this.litStrength = next;
+    this.refreshRoomColors();
+  }
+
   setStyle(style: RenderStyle): void {
     if (this.style === style) return;
     this.style = style;
@@ -380,7 +403,7 @@ export class EdgeOverlay {
           // the line along the top of it agree about where the light stops.
           const fade =
             position && this.rooms ? this.rooms.litFalloffAt(slot, position.getY(i)) : 1;
-          const height = LIT_TOP_KEEP + (1 - LIT_TOP_KEEP) * fade;
+          const height = (LIT_TOP_KEEP + (1 - LIT_TOP_KEEP) * fade) * this.litStrength;
           // On a light ground the lamp's near-white hue would pull the line
           // *towards* the paper; deepened, it pulls away from it instead.
           lit.multiplyScalar(this.rooms?.litScale ?? 1);

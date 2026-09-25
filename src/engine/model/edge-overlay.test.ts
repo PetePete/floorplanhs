@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { EdgeOverlay } from '@/engine/model/edge-overlay';
+import type { RoomFillSource } from '@/engine/lighting/room-fill';
 
 /** A mesh the overlay will accept: big enough, with a level and a part. */
 function slab(part: string, level = 'level0'): THREE.Mesh {
@@ -103,6 +104,90 @@ describe('edge overlay', () => {
     expect(floor.visible).toBe(true);
     expect(material.colorWrite).toBe(false);
     expect(material.depthWrite).toBe(true);
+    overlay.dispose();
+  });
+});
+
+/* ------------------------------------------------------------- lit outlines */
+
+/**
+ * Colouring the outline of a lit room was once the only way light could show in
+ * a drawing made of lines. The pools of light now say the same thing where the
+ * lamp actually is, so how much of it the lines still carry is a setting.
+ */
+describe('lit outlines', () => {
+  /** A room index that reports one lit room, whatever it is asked about. */
+  function litRooms(): RoomFillSource {
+    return {
+      litScale: 1,
+      slotForMesh: () => 0,
+      slotAt: () => 0,
+      roomNameAt: () => 'living',
+      levelInto: (_slot, out) => {
+        out.setRGB(1, 0.6, 0.3, THREE.LinearSRGBColorSpace);
+        return 1;
+      },
+      litFalloffAt: () => 1,
+    };
+  }
+
+  function colours(overlay: EdgeOverlay): THREE.BufferAttribute | null {
+    let found: THREE.BufferAttribute | null = null;
+    overlay.object.traverse((object) => {
+      const lines = object as THREE.LineSegments;
+      if (!lines.isLineSegments || found) return;
+      found = lines.geometry.getAttribute('color') as THREE.BufferAttribute;
+    });
+    return found;
+  }
+
+  function build(): EdgeOverlay {
+    const overlay = new EdgeOverlay();
+    const root = new THREE.Group();
+    root.add(slab('floor'), slab('walls'));
+    // A neutral ink, so "no light in this line" is simply r == g == b. The
+    // default ink is a blue-grey and would make that test about the ink.
+    overlay.setColor('#808080');
+    overlay.setRoomSource(litRooms());
+    overlay.build(root, []);
+    return overlay;
+  }
+
+  it('takes the light into the lines at full strength', () => {
+    const overlay = build();
+    const colour = colours(overlay);
+    expect(colour, 'vertex colours').not.toBeNull();
+    // The room is warm and the ink is not, so red must lead blue somewhere.
+    let warm = 0;
+    for (let i = 0; i < colour!.count; i += 1) {
+      if (colour!.getX(i) > colour!.getZ(i) + 0.01) warm += 1;
+    }
+    expect(warm, 'lines carrying the light').toBeGreaterThan(0);
+    overlay.dispose();
+  });
+
+  it('leaves the drawing in one ink at zero', () => {
+    // The pools of light carry the lamp on their own; the lines say nothing.
+    const overlay = build();
+    overlay.setLitStrength(0);
+    const colour = colours(overlay);
+    for (let i = 0; i < colour!.count; i += 1) {
+      expect(colour!.getX(i)).toBeCloseTo(colour!.getY(i), 5);
+      expect(colour!.getX(i)).toBeCloseTo(colour!.getZ(i), 5);
+    }
+    overlay.dispose();
+  });
+
+  it('comes back when it is turned up again', () => {
+    const overlay = build();
+    overlay.setLitStrength(0);
+    overlay.setLitStrength(1);
+    const colour = colours(overlay);
+    let warm = 0;
+    for (let i = 0; i < colour!.count; i += 1) {
+      if (colour!.getX(i) > colour!.getZ(i) + 0.01) warm += 1;
+    }
+    expect(warm).toBeGreaterThan(0);
     overlay.dispose();
   });
 });

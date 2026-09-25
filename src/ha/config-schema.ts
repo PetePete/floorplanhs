@@ -848,6 +848,7 @@ const RENDER_ALIASES: Record<string, string> = {
   room_fill_strength: 'roomFillStrength',
   room_fill_falloff: 'roomFillFalloff',
   room_fill_walls: 'roomFillWalls',
+  lit_edges: 'litEdges',
   ambient_intensity: 'ambientIntensity',
   max_pixel_ratio: 'maxPixelRatio',
   on_demand: 'onDemand',
@@ -875,6 +876,7 @@ function readRender(raw: unknown, path: string): RenderConfig {
   assign('roomFillWalls', readBoolean(obj, 'roomFillWalls', path));
   assign('glow', readNumber(obj, 'glow', path, { min: 0, max: 2 }));
   assign('edgeColor', readString(obj, 'edgeColor', path));
+  assign('litEdges', readNumber(obj, 'litEdges', path, { min: 0, max: 1 }));
   assign('quality', readEnum(obj, 'quality', path, ['low', 'medium', 'high', 'auto'] as const));
   assign('exposure', readNumber(obj, 'exposure', path, { min: 0.05, max: 10 }));
   assign('ambientIntensity', readNumber(obj, 'ambientIntensity', path, { min: 0, max: 10 }));

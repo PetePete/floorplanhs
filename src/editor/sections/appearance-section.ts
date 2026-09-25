@@ -138,6 +138,18 @@ export function renderAppearanceSection(ctx: EditorContext): TemplateResult {
         onChange: (v) => patchRender(ctx, { roomFillWalls: v }, true),
       })}
       ${sliderRow({
+        label: ctx.t('editor.lit_edges', 'Tint the outlines'),
+        value: r.litEdges ?? d.litEdges,
+        min: 0,
+        max: 1,
+        step: 0.05,
+        helper: ctx.t(
+          'editor.lit_edges_help',
+          'How much of a lit room shows in its lines. 0 leaves the drawing in one ink and lets the pools of light carry the lamp.',
+        ),
+        onChange: (v) => patchRender(ctx, { litEdges: v }),
+      })}
+      ${sliderRow({
         label: ctx.t('editor.glow', 'Lamp glow'),
         value: r.glow ?? d.glow,
         min: 0,

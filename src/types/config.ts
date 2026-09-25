@@ -451,6 +451,20 @@ export interface RenderConfig {
   glow?: number;
   /** Colour of the edge lines; defaults to a theme-derived ink. */
   edgeColor?: string;
+  /**
+   * How much of a lit room's colour its outlines take, 0..1.
+   *
+   * The card's default style is a drawing made of lines, and colouring them was
+   * once the only way a lit room could show at all. The pools of light on the
+   * floor and walls now say the same thing where the lamp actually is, so this
+   * is a second and coarser answer to the same question: 1 keeps both, 0 leaves
+   * the drawing in one ink and lets the pools carry the lamp on their own.
+   *
+   * Turning it down trades a signal readable across the room for a quieter
+   * drawing — worth knowing before setting 0 on a wall tablet nobody stands
+   * next to.
+   */
+  litEdges?: number;
   /** Tier for pixel ratio and antialiasing; 'auto' picks by device. */
   quality?: 'low' | 'medium' | 'high' | 'auto';
   exposure?: number;
@@ -652,6 +666,7 @@ export const DEFAULT_RENDER_CONFIG: Required<RenderConfig> = {
   glow: 1,
   toneMapping: 'aces',
   edgeColor: '',
+  litEdges: 1,
   quality: 'auto',
   exposure: 1.0,
   ambientIntensity: 0.34,

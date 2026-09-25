@@ -1016,6 +1016,7 @@ export class Viewer implements IViewer {
       (e as IEntityLayer & { setStackInk?(v: string | null): void }).setStackInk?.(ink),
     );
     this.edges.setStyle(render.style ?? DEFAULT_RENDER_CONFIG.style);
+    this.edges.setLitStrength(render.litEdges ?? DEFAULT_RENDER_CONFIG.litEdges);
 
     this.guard('camera', this._cameraCtl, (c) =>
       (c as ICameraController & { setViewCubeVisible?(v: boolean): void }).setViewCubeVisible?.(
