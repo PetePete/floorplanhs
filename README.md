@@ -297,7 +297,10 @@ spot under the bulb and leaves the corners dark.
   into one mesh per storey and one face can run the length of two rooms, so the
   overlay cuts a face up where it crosses a boundary and asks about each piece
   against the room's real outline. The cutting only happens where it settles
-  something — a wall standing wholly inside one room is left as it came.
+  something — a wall standing wholly inside one room is left as it came — and
+  the edge of the light is not the cut: every vertex carries its distance to
+  the room's outline, so the light ends on a straight line where the room does
+  rather than on whichever triangles survived being cut up.
   Only the face the lamp is on is drawn, so a room cannot print its near wall
   over itself — what you see lit is the far wall, which is the one you would
   see if the near wall were taken away. The tint holds through the lower part

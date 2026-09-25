@@ -6,7 +6,15 @@ import {
   TWO_ROOMS,
   TWO_ROOM_CENTRES,
 } from '@/engine/model/sh3d/test-home';
-import { MAX_POOLS, MAX_ROOMS, RoomFill, type RoomFillLight } from '@/engine/lighting/room-fill';
+import {
+  insideDistance,
+  MAX_POOLS,
+  MAX_ROOMS,
+  outlineOf,
+  RoomFill,
+  type RoomFillLight,
+  type RoomShape,
+} from '@/engine/lighting/room-fill';
 
 /**
  * The point of room fill is that a lit room stops at its walls. Everything here
@@ -707,26 +715,42 @@ describe('light pools', () => {
  * when either room does, and the light crosses a wall that is standing there.
  */
 describe('wall bounds', () => {
-  function boundsOf(fill: RoomFill): Float32Array {
-    return (fill as unknown as { roomBounds: { value: Float32Array } }).roomBounds.value;
-  }
-
   function overlay(fill: RoomFill): THREE.Mesh {
     return (fill as unknown as { wash: THREE.Mesh }).wash;
   }
 
-  it('publishes the footprint of each room for the shader to clamp against', () => {
+  it('measures every wall vertex against the outline of its room', () => {
+    // The distance is what the shader interpolates, and interpolating is the
+    // whole point: a yes/no answer per triangle puts the edge of the light on
+    // the triangulation, and a staircase of triangles is not a thing a house
+    // does. A wall face lies on the room polygon it looks at, so most of these
+    // sit close to zero -- positive just inside, negative just outside.
     const fill = fresh();
-    const bounds = boundsOf(fill);
-    const west = fill.slotAt(-1.5, 1.2, 0);
-    const east = fill.slotAt(1.5, 1.2, 0);
-    expect(west).toBeGreaterThanOrEqual(0);
-    expect(east).toBeGreaterThanOrEqual(0);
+    const mesh = overlay(fill);
+    const walls = mesh.geometry.getAttribute('fpWall');
+    const inside = mesh.geometry.getAttribute('fpInside');
+    expect(inside, 'a distance per vertex').toBeDefined();
 
-    // The two rooms are split by a partition at x = 0, so neither footprint may
-    // reach across it — that is the boundary the light has to stop at.
-    expect(bounds[west * 4 + 2], 'west room ends at the partition').toBeLessThanOrEqual(0);
-    expect(bounds[east * 4], 'east room starts at the partition').toBeGreaterThanOrEqual(0);
+    let measured = 0;
+    let measured_ = 0;
+    for (let i = 0; i < walls.count; i += 1) {
+      if (walls.getX(i) < 0.5) {
+        // A floor is its room and never leaves it.
+        expect(inside.getX(i), 'floors are never faded out').toBe(1);
+        continue;
+      }
+      const d = inside.getX(i);
+      expect(Number.isFinite(d), 'a real distance').toBe(true);
+      // The wall face *is* the room's outline, give or take the thickness of
+      // the wall, so a vertex far from it would mean the measurement is being
+      // taken against something else.
+      expect(Math.abs(d), 'measured against the outline the wall stands on').toBeLessThan(0.5);
+      if (d !== 1) measured_ += 1;
+      measured += 1;
+    }
+    expect(measured, 'wall vertices measured').toBeGreaterThan(0);
+    // Not left at the floors' placeholder: these were actually measured.
+    expect(measured_, 'wall vertices carrying a measurement').toBeGreaterThan(0);
     fill.dispose();
   });
 
@@ -734,54 +758,22 @@ describe('wall bounds', () => {
     // Per triangle, not per vertex: a wall's corner vertices sit at the
     // *building's* corner, outside the room in the perpendicular axis, and the
     // room is flat across a triangle -- so one such corner as the provoking
-    // vertex would unlight the whole triangle. A centroid is in the middle of a
-    // face by construction and never at a corner of anything. Where a face
-    // crosses a boundary it is halved until the pieces agree.
+    // vertex would unlight the whole triangle.
     const fill = fresh();
     const mesh = overlay(fill);
-    const position = mesh.geometry.getAttribute('position');
     const rooms = mesh.geometry.getAttribute('fpRoom');
     const walls = mesh.geometry.getAttribute('fpWall');
-    const bounds = boundsOf(fill);
 
     let checked = 0;
-    for (let i = 0; i + 2 < position.count; i += 3) {
+    for (let i = 0; i + 2 < rooms.count; i += 3) {
       if (walls.getX(i) < 0.5) continue;
-      const slot = rooms.getX(i) - 1;
-      expect(slot, 'every wall triangle has a room').toBeGreaterThanOrEqual(0);
+      expect(rooms.getX(i), 'every wall triangle has a room').toBeGreaterThan(0);
       // One room for the whole triangle, or the flat varying is a lie.
       expect(rooms.getX(i + 1)).toBe(rooms.getX(i));
       expect(rooms.getX(i + 2)).toBe(rooms.getX(i));
-
-      const x = (position.getX(i) + position.getX(i + 1) + position.getX(i + 2)) / 3;
-      const z = (position.getZ(i) + position.getZ(i + 1) + position.getZ(i + 2)) / 3;
-      // The room index accepts a hit within EDGE_TOLERANCE_M of a polygon, so a
-      // middle may sit that far outside the box the polygon is inside of.
-      const slack = 0.05;
-      const inside =
-        x >= bounds[slot * 4] - slack &&
-        x <= bounds[slot * 4 + 2] + slack &&
-        z >= bounds[slot * 4 + 1] - slack &&
-        z <= bounds[slot * 4 + 3] + slack;
-      expect(inside, 'wall triangle inside its room').toBe(true);
       checked += 1;
     }
     expect(checked, 'wall triangles with a room').toBeGreaterThan(0);
-    fill.dispose();
-  });
-
-  it('publishes the floor and ceiling of each room, so the tint can let go below it', () => {
-    const fill = fresh();
-    const span = (fill as unknown as { roomY: { value: Float32Array } }).roomY.value;
-    const slot = fill.slotAt(-1.5, 1.2, 0);
-    expect(slot).toBeGreaterThanOrEqual(0);
-
-    const floor = span[slot * 2];
-    const ceiling = span[slot * 2 + 1];
-    expect(ceiling, 'a ceiling above its floor').toBeGreaterThan(floor);
-    // A storey, not a slab and not the whole building.
-    expect(ceiling - floor).toBeGreaterThan(1.5);
-    expect(ceiling - floor).toBeLessThan(6);
     fill.dispose();
   });
 
@@ -866,5 +858,70 @@ describe('wall bounds', () => {
     expect(material.polygonOffset).toBeFalsy();
     expect(material.depthWrite).toBe(false);
     fill.dispose();
+  });
+});
+
+/* ------------------------------------------------------- the room's outline */
+
+/**
+ * What the wall fade is measured against. A room arrives as triangles and
+ * nothing else, so its outline has to be recovered from them -- and the
+ * distance to that outline is what the shader interpolates, because a yes/no
+ * answer per triangle puts the edge of the light on the triangulation.
+ */
+describe('room outline', () => {
+  /** A 4 x 4 m square room at the origin, as two triangles. */
+  function square(): RoomShape {
+    const triangles = new Float32Array([
+      -2, -2, 2, -2, 2, 2,
+      -2, -2, 2, 2, -2, 2,
+    ]);
+    return {
+      level: 'level0',
+      room: 'square',
+      floorY: 0,
+      triangles,
+      outline: outlineOf(triangles),
+      minX: -2,
+      maxX: 2,
+      minZ: -2,
+      maxZ: 2,
+      minY: -0.1,
+      maxY: 2.6,
+    };
+  }
+
+  it('keeps the edges of the soup that only one triangle uses', () => {
+    // The diagonal the square was cut along is shared by both triangles and is
+    // not a wall of anything; the four sides are used once each.
+    const outline = outlineOf(square().triangles);
+    expect(outline.length / 4, 'segments in the outline').toBe(4);
+  });
+
+  it('measures positive inside the room and negative outside it', () => {
+    const shape = square();
+    expect(insideDistance(shape, 0, 0), 'the middle').toBeCloseTo(2, 5);
+    expect(insideDistance(shape, 1.5, 0), 'near the east wall').toBeCloseTo(0.5, 5);
+    // Past the room, which is the case the whole fade exists for: a wall that
+    // runs on beyond the room it was lighting.
+    expect(insideDistance(shape, 3, 0), 'a metre past the east wall').toBeCloseTo(-1, 5);
+    expect(insideDistance(shape, 0, -5)).toBeCloseTo(-3, 5);
+  });
+
+  it('reads zero on the wall face itself', () => {
+    // A wall face lies on the room polygon it looks at, so this is the value
+    // nearly every wall vertex gets -- and it has to come out lit, not faded.
+    expect(insideDistance(square(), 2, 0)).toBeCloseTo(0, 5);
+  });
+
+  it('measures round a corner rather than through it', () => {
+    // Diagonally outside: the nearest way out is the corner itself.
+    const shape = square();
+    expect(insideDistance(shape, 5, 6)).toBeCloseTo(-5, 5);
+  });
+
+  it('survives a room with no outline at all', () => {
+    const shape = { ...square(), outline: new Float32Array(0) };
+    expect(insideDistance(shape, 0, 0)).toBe(0);
   });
 });

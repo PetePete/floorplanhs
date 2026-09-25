@@ -91,13 +91,15 @@ const POOL_FLOOR = 0.22;
 const WASH_WALL_SCALE = 0.62;
 
 /**
- * How far past its room's footprint a wall goes on being lit, in metres.
+ * Over how many metres a wall's light dies as it leaves its room.
  *
- * A wall face lies on the room polygon it looks at, or a few centimetres inside
- * it, so the mask has to be generous enough not to bite into the face it is
- * meant to keep. Wider than that and the bleed it exists to stop comes back.
+ * Measured from the room's real outline, so a wall lights exactly as far as the
+ * room reaches and then goes out over this distance. It has to be wide enough
+ * to cover the pieces a wall is cut into -- a fade narrower than the cut would
+ * put the edge of the light on the triangulation, and a staircase of triangles
+ * is not a thing anyone's house does.
  */
-const WALL_BOUNDS_FEATHER_M = 0.3;
+const WALL_BOUNDS_FEATHER_M = 0.45;
 
 /**
  * How small a piece of wall is cut before the overlay stops asking which room
@@ -171,6 +173,9 @@ const ROOM_ATTRIBUTE = 'fpRoom';
 /** Vertex attribute flagging a wall, which is lit in three dimensions. */
 const WALL_ATTRIBUTE = 'fpWall';
 
+/** Vertex attribute: metres from here to leaving the room. Negative outside. */
+const INSIDE_ATTRIBUTE = 'fpInside';
+
 /** Reused by `attributeWall`, which runs once per piece of every wall at load. */
 const scratchCentroid = new THREE.Vector3();
 const scratchProbe = new THREE.Vector3();
@@ -191,13 +196,22 @@ function roomKey(level: string, room: string): string {
   return `${level}${KEY_SEPARATOR}${room}`;
 }
 
-interface RoomShape {
+export interface RoomShape {
   level: string;
   room: string;
   /** Height of this room's own floor; see `locate`. */
   floorY: number;
   /** Floor polygon as world-space XZ triangles, flat: [ax,az,bx,bz,cx,cz, …]. */
   triangles: Float32Array;
+  /**
+   * The room's own outline as world-space XZ segments, flat: [ax,az,bx,bz, …].
+   *
+   * The edges of the triangulation that only one triangle uses, which is the
+   * boundary of the whole soup however it happens to be cut up. Kept so the
+   * overlay can measure how far a point is from leaving the room, rather than
+   * only whether it has.
+   */
+  outline: Float32Array;
   minX: number;
   maxX: number;
   minZ: number;
@@ -290,8 +304,10 @@ const WASH_VERTEX = /* glsl */ `
 #include <clipping_planes_pars_vertex>
 attribute float fpRoom;
 attribute float fpWall;
+attribute float fpInside;
 flat varying float vFpRoom;
 flat varying float vFpWall;
+varying float vFpInside;
 varying vec3 vFpNormal;
 varying vec3 vFpView;
 varying vec3 vFpWorld;
@@ -299,6 +315,10 @@ uniform float fpRoomLift[${MAX_ROOMS}];
 void main() {
   vFpRoom = fpRoom;
   vFpWall = fpWall;
+  // Interpolated, unlike the room: how far this point is from leaving the room
+  // is a distance, and a distance across a triangle is exactly what a varying
+  // is for. This is what keeps the edge of the light off the triangulation.
+  vFpInside = fpInside;
   vFpNormal = normalize(normalMatrix * normal);
   // The wash was built by copying every vertex into world space, so the
   // attribute *is* the world position and a pool can be measured against it
@@ -327,6 +347,7 @@ const WASH_FRAGMENT = /* glsl */ `
 #include <clipping_planes_pars_fragment>
 flat varying float vFpRoom;
 flat varying float vFpWall;
+varying float vFpInside;
 varying vec3 vFpNormal;
 varying vec3 vFpView;
 varying vec3 vFpWorld;
@@ -335,8 +356,6 @@ uniform vec3 fpRoomFill[${MAX_ROOMS}];
 uniform vec4 fpPools[${MAX_POOLS}];
 /** x = strength against the brightest lamp in the same room, y = slot + 1. */
 uniform vec2 fpPoolMeta[${MAX_POOLS}];
-/** xy = the room's minimum corner in XZ, zw = its maximum. */
-uniform vec4 fpRoomBounds[${MAX_ROOMS}];
 /** x = the room's floor, y = its ceiling. */
 uniform vec2 fpRoomY[${MAX_ROOMS}];
 uniform float fpPoolMix;
@@ -362,16 +381,13 @@ void main() {
   // without this the whole face lights up when either room does, and the light
   // crosses a wall that is standing right there.
   //
-  // A backstop, not the real test. The wall is cut into pieces small enough to
-  // be attributed against the room's actual outline before it ever reaches the
-  // GPU (see WALL_MIN_CELL_M); this catches the half-cell left over. A
-  // footprint is all a fragment can afford -- an outline is a triangle soup,
-  // and it is not going on the GPU for this.
+  // Each vertex was measured against the room's real outline on the way in, and
+  // a distance interpolates where a room index cannot. So the light ends where
+  // the room does, on a straight edge, instead of on whichever triangles
+  // happened to survive being cut up.
   float bounded = 1.0;
   if (wall) {
-    vec4 b = fpRoomBounds[index];
-    vec2 inside = min(vFpWorld.xz - b.xy, b.zw - vFpWorld.xz);
-    bounded = smoothstep(-${WALL_BOUNDS_FEATHER_M}, 0.0, min(inside.x, inside.y));
+    bounded = smoothstep(-${WALL_BOUNDS_FEATHER_M}, 0.0, vFpInside);
 
     // Let it go before the ceiling line. See WALL_TOP_FADE_FROM.
     vec2 span = fpRoomY[index];
@@ -445,8 +461,6 @@ export class RoomFill {
   private readonly washOpacity = { value: WASH_ON_DARK.opacity };
   private readonly washTint = { value: WASH_ON_DARK.tint };
   private readonly roomLift = { value: new Float32Array(MAX_ROOMS) };
-  /** Per room: minX, minZ, maxX, maxZ. Static for the life of a model. */
-  private readonly roomBounds = { value: new Float32Array(MAX_ROOMS * 4) };
   /** Per room: the floor it stands on and the ceiling above it. */
   private readonly roomY = { value: new Float32Array(MAX_ROOMS * 2) };
   private readonly pools = { value: new Float32Array(MAX_POOLS * 4) };
@@ -496,16 +510,10 @@ export class RoomFill {
 
     // Before the wash: the shader reads these for every wall fragment, and a
     // model whose rooms had not been measured yet would light none of them.
-    const bounds = this.roomBounds.value;
     const span = this.roomY.value;
-    bounds.fill(0);
     span.fill(0);
     for (let i = 0; i < this.shapes.length; i += 1) {
       const shape = this.shapes[i];
-      bounds[i * 4] = shape.minX;
-      bounds[i * 4 + 1] = shape.minZ;
-      bounds[i * 4 + 2] = shape.maxX;
-      bounds[i * 4 + 3] = shape.maxZ;
       span[i * 2] = shape.floorY;
       // `maxY` carries the slack that makes the room's Y test forgiving at its
       // edges; the ceiling the eye sees is that much lower.
@@ -539,13 +547,18 @@ export class RoomFill {
     const normals: number[] = [];
     const rooms: number[] = [];
     const walls: number[] = [];
+    const insides: number[] = [];
 
     const normal = new THREE.Vector3();
 
     const emit = (triangle: readonly THREE.Vector3[], slot: number, isWall: boolean): void => {
+      const shape = this.shapes[slot];
       for (const corner of triangle) {
         rooms.push(slot + 1);
         walls.push(isWall ? 1 : 0);
+        // A floor is its room and never leaves it; only a wall has to say how
+        // far it is from the edge.
+        insides.push(isWall && shape ? insideDistance(shape, corner.x, corner.z) : 1);
         positions.push(corner.x, corner.y, corner.z);
         normals.push(normal.x, normal.y, normal.z);
       }
@@ -614,6 +627,7 @@ export class RoomFill {
     geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
     geometry.setAttribute(ROOM_ATTRIBUTE, new THREE.Float32BufferAttribute(rooms, 1));
     geometry.setAttribute(WALL_ATTRIBUTE, new THREE.Float32BufferAttribute(walls, 1));
+    geometry.setAttribute(INSIDE_ATTRIBUTE, new THREE.Float32BufferAttribute(insides, 1));
 
     const material = new THREE.ShaderMaterial({
       uniforms: {
@@ -623,7 +637,6 @@ export class RoomFill {
         fpRoomLift: this.roomLift,
         fpPools: this.pools,
         fpPoolMeta: this.poolMeta,
-        fpRoomBounds: this.roomBounds,
         fpRoomY: this.roomY,
         fpPoolMix: this.poolMix,
         fpWallMix: this.wallMix,
@@ -1058,6 +1071,79 @@ export class RoomFill {
   }
 }
 
+/**
+ * The boundary of a triangle soup: every edge that only one triangle uses.
+ *
+ * A room arrives as triangles and nothing else -- the floor meshes *are* the
+ * polygon -- so its outline has to be recovered rather than read. An edge
+ * shared by two triangles is interior to the room; an edge used once is on the
+ * way out of it. Endpoints are keyed at millimetre precision, which is finer
+ * than any floor plan states and coarse enough that two triangles meeting at a
+ * shared corner agree they are touching.
+ */
+export function outlineOf(triangles: Float32Array): Float32Array {
+  const seen = new Map<string, number>();
+  const at = (i: number): [number, number] => [triangles[i], triangles[i + 1]];
+  const key = (a: [number, number], b: [number, number]): string => {
+    const one = `${Math.round(a[0] * 1000)},${Math.round(a[1] * 1000)}`;
+    const two = `${Math.round(b[0] * 1000)},${Math.round(b[1] * 1000)}`;
+    return one < two ? `${one}|${two}` : `${two}|${one}`;
+  };
+
+  const edges: Array<[[number, number], [number, number]]> = [];
+  for (let i = 0; i + 5 < triangles.length; i += 6) {
+    const a = at(i);
+    const b = at(i + 2);
+    const c = at(i + 4);
+    for (const edge of [
+      [a, b],
+      [b, c],
+      [c, a],
+    ] as Array<[[number, number], [number, number]]>) {
+      const k = key(edge[0], edge[1]);
+      seen.set(k, (seen.get(k) ?? 0) + 1);
+      edges.push(edge);
+    }
+  }
+
+  const out: number[] = [];
+  for (const edge of edges) {
+    if (seen.get(key(edge[0], edge[1])) !== 1) continue;
+    out.push(edge[0][0], edge[0][1], edge[1][0], edge[1][1]);
+  }
+  return new Float32Array(out);
+}
+
+/**
+ * Metres from a point to leaving the room: positive inside, negative outside.
+ *
+ * Interpolated across a triangle by the shader, which is the whole reason for
+ * measuring rather than testing. A yes/no answer per triangle puts the edge of
+ * the light on the triangulation; a distance puts it on the room.
+ */
+export function insideDistance(shape: RoomShape, x: number, z: number): number {
+  const outline = shape.outline;
+  if (outline.length === 0) return 0;
+
+  let nearest = Infinity;
+  for (let i = 0; i + 3 < outline.length; i += 4) {
+    const ax = outline[i];
+    const az = outline[i + 1];
+    const dx = outline[i + 2] - ax;
+    const dz = outline[i + 3] - az;
+    const lengthSq = dx * dx + dz * dz;
+    let t = lengthSq > 0 ? ((x - ax) * dx + (z - az) * dz) / lengthSq : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const px = x - (ax + dx * t);
+    const pz = z - (az + dz * t);
+    const d = px * px + pz * pz;
+    if (d < nearest) nearest = d;
+  }
+
+  const distance = Math.sqrt(nearest);
+  return pointInTriangles(shape.triangles, x, z, EDGE_TOLERANCE_M) ? distance : -distance;
+}
+
 /* ------------------------------------------------------------------ index */
 
 interface RoomMeshes {
@@ -1137,6 +1223,7 @@ function buildShape(
     maxX: bounds.max.x,
     minZ: bounds.min.z,
     maxZ: bounds.max.z,
+    outline: outlineOf(new Float32Array(triangles)),
     minY,
     maxY,
   };
