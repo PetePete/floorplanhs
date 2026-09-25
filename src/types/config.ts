@@ -666,7 +666,9 @@ export const DEFAULT_RENDER_CONFIG: Required<RenderConfig> = {
   glow: 1,
   toneMapping: 'aces',
   edgeColor: '',
-  litEdges: 1,
+  // Off: the pools of light say where the lamp is, and the outline said it
+  // everywhere at once. Reported as a defect twice before it became a setting.
+  litEdges: 0,
   quality: 'auto',
   exposure: 1.0,
   ambientIntensity: 0.34,

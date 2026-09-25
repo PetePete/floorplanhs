@@ -732,7 +732,8 @@ describe('wall bounds', () => {
     expect(inside, 'a distance per vertex').toBeDefined();
 
     let measured = 0;
-    let measured_ = 0;
+    let lowest = Infinity;
+    let highest = -Infinity;
     for (let i = 0; i < walls.count; i += 1) {
       if (walls.getX(i) < 0.5) {
         // A floor is its room and never leaves it.
@@ -744,13 +745,40 @@ describe('wall bounds', () => {
       // The wall face *is* the room's outline, give or take the thickness of
       // the wall, so a vertex far from it would mean the measurement is being
       // taken against something else.
-      expect(Math.abs(d), 'measured against the outline the wall stands on').toBeLessThan(0.5);
-      if (d !== 1) measured_ += 1;
+      expect(Math.abs(d), 'measured against the outline the wall stands on').toBeLessThan(2);
+      lowest = Math.min(lowest, d);
+      highest = Math.max(highest, d);
       measured += 1;
     }
     expect(measured, 'wall vertices measured').toBeGreaterThan(0);
-    // Not left at the floors' placeholder: these were actually measured.
-    expect(measured_, 'wall vertices carrying a measurement').toBeGreaterThan(0);
+
+    // The assertion this test was missing, and the reason a broken outline
+    // shipped: with no outline every distance comes out 0, every fragment
+    // reads fully lit, and a test that only checked "finite and smallish"
+    // passed on a measurement that was doing nothing at all. A fade needs a
+    // range to fade over.
+    expect(highest, 'wall standing inside its room').toBeGreaterThan(0.01);
+    expect(lowest, 'wall reaching past its room, to be faded out').toBeLessThan(-0.01);
+    fill.dispose();
+  });
+
+  it('gives every room it indexed a usable outline', () => {
+    // Through the whole pipeline -- a real sh3d archive, the real builder, the
+    // real indexer -- because the shape of a floor slab is what broke this. A
+    // slab is a box: its top and its underside project onto the same quad in
+    // XZ, so keeping both made every boundary edge appear twice, and an
+    // outline built from "edges used once" came out empty for every room in
+    // every model. The fade then measured nothing, everywhere, in silence.
+    const fill = fresh();
+    const shapes = (fill as unknown as { shapes: Array<{ room: string; outline: Float32Array }> })
+      .shapes;
+    expect(shapes.length, 'rooms indexed').toBeGreaterThan(0);
+    for (const shape of shapes) {
+      expect(shape.outline.length, `an outline for ${shape.room}`).toBeGreaterThan(0);
+      // Segments of four numbers, and a room is at least a triangle.
+      expect(shape.outline.length % 4).toBe(0);
+      expect(shape.outline.length / 4).toBeGreaterThanOrEqual(3);
+    }
     fill.dispose();
   });
 
@@ -896,6 +924,23 @@ describe('room outline', () => {
     // not a wall of anything; the four sides are used once each.
     const outline = outlineOf(square().triangles);
     expect(outline.length / 4, 'segments in the outline').toBe(4);
+  });
+
+  it('cannot see a room that was handed to it twice', () => {
+    // Exactly what a floor slab does if both of its horizontal faces are kept:
+    // the same quad, wound both ways, so every edge is used twice and nothing
+    // is a boundary. The guard for this is in `buildShape`, which must hand
+    // over one face only -- this test is here to say what happens if it ever
+    // stops doing so, because the failure is silent and total.
+    const one = square().triangles;
+    const doubled = new Float32Array(one.length * 2);
+    doubled.set(one, 0);
+    for (let i = 0; i + 5 < one.length; i += 6) {
+      // The same triangle, wound the other way.
+      doubled.set([one[i], one[i + 1], one[i + 4], one[i + 5], one[i + 2], one[i + 3]],
+        one.length + i);
+    }
+    expect(outlineOf(doubled).length, 'no outline survives a doubled soup').toBe(0);
   });
 
   it('measures positive inside the room and negative outside it', () => {

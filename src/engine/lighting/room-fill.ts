@@ -93,13 +93,17 @@ const WASH_WALL_SCALE = 0.62;
 /**
  * Over how many metres a wall's light dies as it leaves its room.
  *
- * Measured from the room's real outline, so a wall lights exactly as far as the
- * room reaches and then goes out over this distance. It has to be wide enough
- * to cover the pieces a wall is cut into -- a fade narrower than the cut would
- * put the edge of the light on the triangulation, and a staircase of triangles
- * is not a thing anyone's house does.
+ * Measured from the room's real outline, so a wall lights as far as the room
+ * reaches and then goes out over this distance.
+ *
+ * It has to *fit on the geometry that exists*. A piece of wall is kept or
+ * dropped by where its middle falls, so a kept piece reaches at most about two
+ * thirds of {@link WALL_MIN_CELL_M} past the room. Ask for a wider fade than
+ * that and it never reaches zero before the geometry ends: the light stops at
+ * whatever value it had got down to, along the edge of the cut, which is the
+ * staircase this fade exists to remove.
  */
-const WALL_BOUNDS_FEATHER_M = 0.45;
+const WALL_BOUNDS_FEATHER_M = 0.15;
 
 /**
  * How small a piece of wall is cut before the overlay stops asking which room
@@ -498,15 +502,40 @@ export class RoomFill {
     const byRoom = collectRoomMeshes(root);
     const levelById = new Map(levels.map((l) => [l.id, l]));
 
+    let capped = 0;
     for (const [key, entry] of byRoom) {
-      if (this.shapes.length >= MAX_ROOMS) break;
+      if (this.shapes.length >= MAX_ROOMS) {
+        capped += 1;
+        continue;
+      }
       const shape = buildShape(entry, levelById.get(entry.level));
       if (!shape) continue;
       this.slotOf.set(key, this.shapes.length);
       this.shapes.push(shape);
     }
 
+    if (capped > 0) {
+      console.warn(
+        '[floorplan-3d] %d rooms past the limit of %d will not light. See MAX_ROOMS.',
+        capped,
+        MAX_ROOMS,
+      );
+    }
+
     if (this.shapes.length === 0) return;
+
+    // The outline is what the wall fade is measured against, and a room without
+    // one fades nothing -- silently, and everywhere. It has happened once
+    // already; it is not going to happen quietly a second time.
+    const blind = this.shapes.filter((shape) => shape.outline.length === 0);
+    if (blind.length > 0) {
+      console.warn(
+        '[floorplan-3d] %d of %d rooms have no usable outline (%s); walls will light to their full extent',
+        blind.length,
+        this.shapes.length,
+        blind.map((shape) => shape.room).join(', '),
+      );
+    }
 
     // Before the wash: the shader reads these for every wall fragment, and a
     // model whose rooms had not been measured yet would light none of them.
@@ -815,9 +844,23 @@ export class RoomFill {
     level: string | null,
     emit: (triangle: readonly THREE.Vector3[], slot: number, isWall: boolean) => void,
     depth = 0,
+    inherited = -1,
   ): void {
     const middle = scratchCentroid.copy(a).add(b).add(c).multiplyScalar(1 / 3);
-    const here = this.slotAt(middle.x, middle.y, middle.z, level);
+    let here = this.slotAt(middle.x, middle.y, middle.z, level);
+
+    // Just past the room this piece was cut off: keep it, attributed to the
+    // room it has just left, so the fade has something to fade *on*. Dropping
+    // it instead leaves the light stopping at the edge of the cut with nowhere
+    // to go, which is a staircase however smoothly it was shaded. The skirt is
+    // one feather wide and no wider -- the outer face of an exterior wall has
+    // no room behind it to inherit from and still goes.
+    if (here < 0 && inherited >= 0) {
+      const shape = this.shapes[inherited];
+      if (shape && insideDistance(shape, middle.x, middle.z) > -WALL_BOUNDS_FEATHER_M) {
+        here = inherited;
+      }
+    }
 
     const ab = a.distanceTo(b);
     const bc = b.distanceTo(c);
@@ -834,18 +877,21 @@ export class RoomFill {
         // shaped however thin the triangle was. Cut into splinters instead,
         // their middles would line up down the face and answer the room
         // question no better than the whole triangle did.
+        // The room this piece stands in is what its own pieces inherit when
+        // they fall just outside it.
+        const passed = here >= 0 ? here : inherited;
         if (longest === ab) {
           const m = a.clone().add(b).multiplyScalar(0.5);
-          this.attributeWall(a, m, c, level, emit, depth + 1);
-          this.attributeWall(m, b, c, level, emit, depth + 1);
+          this.attributeWall(a, m, c, level, emit, depth + 1, passed);
+          this.attributeWall(m, b, c, level, emit, depth + 1, passed);
         } else if (longest === bc) {
           const m = b.clone().add(c).multiplyScalar(0.5);
-          this.attributeWall(a, b, m, level, emit, depth + 1);
-          this.attributeWall(a, m, c, level, emit, depth + 1);
+          this.attributeWall(a, b, m, level, emit, depth + 1, passed);
+          this.attributeWall(a, m, c, level, emit, depth + 1, passed);
         } else {
           const m = c.clone().add(a).multiplyScalar(0.5);
-          this.attributeWall(a, b, m, level, emit, depth + 1);
-          this.attributeWall(m, b, c, level, emit, depth + 1);
+          this.attributeWall(a, b, m, level, emit, depth + 1, passed);
+          this.attributeWall(m, b, c, level, emit, depth + 1, passed);
         }
         return;
       }
@@ -1201,9 +1247,19 @@ function buildShape(
       a.fromBufferAttribute(position, i0).applyMatrix4(mesh.matrixWorld);
       b.fromBufferAttribute(position, i1).applyMatrix4(mesh.matrixWorld);
       c.fromBufferAttribute(position, i2).applyMatrix4(mesh.matrixWorld);
-      // A floor slab has sides and an underside; only its plan outline matters,
-      // and degenerate-in-XZ triangles are exactly those vertical faces.
-      if (Math.abs(triangleArea2D(a, b, c)) < 1e-6) continue;
+      // The *top* of the slab, and only the top.
+      //
+      // A floor slab is a box: sides, an underside and a top. The sides are
+      // degenerate in XZ and were already dropped here. The underside was not,
+      // and it projects onto exactly the same quad as the top -- which is
+      // invisible to a point-in-polygon test, and fatal to `outlineOf`: with
+      // both faces present every boundary edge is used twice, the "edge used
+      // once" rule keeps nothing, and every room comes out with no outline at
+      // all. That made the wall fade a no-op on every model in the world.
+      //
+      // `triangleArea2D` is the y of the face normal, negated, so an upward
+      // face is the negative half.
+      if (triangleArea2D(a, b, c) > -1e-6) continue;
       triangles.push(a.x, a.z, b.x, b.z, c.x, c.z);
     }
     bounds.expandByObject(mesh);
