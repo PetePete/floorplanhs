@@ -22,7 +22,7 @@ import { repeat } from 'lit/directives/repeat.js';
 
 import { defineFp, FpBaseElement } from '@/ui/base-element';
 import { icon, resolveIconName } from '@/ui/icons';
-import { NOTIFICATION_LIMIT, type StateChange } from '@/ha/notifications';
+import { keepLatest, NOTIFICATION_LIMIT, type StateChange } from '@/ha/notifications';
 
 interface Entry extends StateChange {
   id: number;
@@ -247,21 +247,17 @@ export class Fp3dNotificationFeed extends FpBaseElement {
   }
 
   /**
-   * Add what just happened.
-   *
-   * One row per entity: a lamp somebody is flicking would otherwise take all
-   * five slots and push the rest of the house off the panel, and of its two
-   * lines the older was never the one you wanted.
+   * Add what just happened, a line per change. See {@link keepLatest} for why a
+   * lamp going on and then off is two lines and not one.
    */
   push(changes: readonly StateChange[]): void {
     if (changes.length === 0) return;
 
-    let next = this.entries;
-    for (const change of changes) {
-      next = next.filter((entry) => entry.entityId !== change.entityId);
-      next = [...next, { ...change, id: this.nextId++, leaving: false }];
-    }
-    this.entries = next.slice(-this.keep);
+    this.entries = keepLatest(
+      this.entries,
+      changes.map((change) => ({ ...change, id: this.nextId++, leaving: false })),
+      this.keep,
+    );
 
     // Whatever fell off the end must not come back later to dismiss a live row.
     for (const id of [...this.timers.keys()]) {

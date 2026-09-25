@@ -572,8 +572,9 @@ ui:
   a minute. And anything whose state was `unknown` a moment ago, which is Home
   Assistant starting up rather than the house doing something. A dimmer sliding
   from 10 % to 80 % is one line too, not thirty: the state is still `on`, and
-  only a change of state counts. One line per entity, so a flapping switch
-  cannot push the rest of the house off the panel.
+  only a change of state counts. One line per change rather than per entity: a
+  lamp switched on and then off is two things that happened, and the one you
+  missed is usually the first.
 - `height` accepts any CSS length and is ignored in panel mode.
 - `aspectRatio` (`16:9`, `4:3`, …) overrides `height` when set — better for
   responsive dashboards viewed on both phone and desktop.

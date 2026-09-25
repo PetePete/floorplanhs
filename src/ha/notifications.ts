@@ -87,6 +87,25 @@ export function isReportable(
 const NO_ENTITIES: readonly PlacedEntity[] = [];
 const NO_SHORTCUTS: readonly ShortcutItem[] = [];
 
+/**
+ * The feed after new changes arrive.
+ *
+ * Every change is its own line. A lamp switched on and then off is two things
+ * that happened, and collapsing them onto one row loses the one you were more
+ * likely to have missed -- which is the opposite of what a feed is for. The
+ * cost is real and deliberate: a lamp somebody is flicking can fill the whole
+ * feed, and `keep` is what bounds that.
+ */
+export function keepLatest<T>(
+  current: readonly T[],
+  incoming: readonly T[],
+  keep: number,
+): T[] {
+  const limit = Math.max(1, Math.floor(keep));
+  const next = [...current, ...incoming];
+  return next.length > limit ? next.slice(next.length - limit) : next;
+}
+
 /** Everything this card was given, each entity once. Placement order is kept. */
 export function watchedEntities(
   entities: readonly PlacedEntity[] = [],

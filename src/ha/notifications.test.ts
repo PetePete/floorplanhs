@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isReportable, StateWatcher, watchedEntities } from '@/ha/notifications';
+import { isReportable, keepLatest, StateWatcher, watchedEntities } from '@/ha/notifications';
 import type { PlacedEntity, ShortcutItem } from '@/types/config';
 import type { HassEntity, HomeAssistant } from '@/types/hass';
 
@@ -169,5 +169,33 @@ describe('StateWatcher', () => {
   it('survives a hass with no states at all', () => {
     const watcher = new StateWatcher();
     expect(watcher.update({} as HomeAssistant, entities, [])).toEqual([]);
+  });
+});
+
+/* ------------------------------------------------------------------- feed */
+
+describe('keepLatest', () => {
+  it('gives every change its own line', () => {
+    // A lamp on and then off is two things that happened. Collapsing them onto
+    // one row loses the one you were more likely to have missed.
+    const on = { entityId: 'light.a', to: 'On' };
+    const off = { entityId: 'light.a', to: 'Off' };
+    expect(keepLatest([on], [off], 5)).toEqual([on, off]);
+  });
+
+  it('keeps the newest and drops the rest', () => {
+    const lines = [1, 2, 3, 4, 5, 6].map((n) => ({ n }));
+    expect(keepLatest(lines.slice(0, 4), lines.slice(4), 3)).toEqual(lines.slice(3));
+  });
+
+  it('holds at least one line however small the limit is asked to be', () => {
+    const line = { n: 1 };
+    expect(keepLatest([], [line], 0)).toEqual([line]);
+    expect(keepLatest([], [line], -3)).toEqual([line]);
+  });
+
+  it('leaves the list alone when nothing arrived', () => {
+    const lines = [{ n: 1 }, { n: 2 }];
+    expect(keepLatest(lines, [], 5)).toEqual(lines);
   });
 });
