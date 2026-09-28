@@ -650,7 +650,7 @@ export class RoomFill {
           );
         }
 
-        if (isWall) this.attributeWall(corners[0], corners[1], corners[2], level, emit);
+        if (isWall) this.attributeWall(corners[0], corners[1], corners[2], level, normal, emit);
         else emit(corners, declared, false);
       }
     });
@@ -848,6 +848,7 @@ export class RoomFill {
     b: THREE.Vector3,
     c: THREE.Vector3,
     level: string | null,
+    normal: THREE.Vector3,
     emit: (triangle: readonly THREE.Vector3[], slot: number, isWall: boolean) => void,
     depth = 0,
   ): void {
@@ -871,22 +872,22 @@ export class RoomFill {
         // question no better than the whole triangle did.
         if (longest === ab) {
           const m = a.clone().add(b).multiplyScalar(0.5);
-          this.attributeWall(a, m, c, level, emit, depth + 1);
-          this.attributeWall(m, b, c, level, emit, depth + 1);
+          this.attributeWall(a, m, c, level, normal, emit, depth + 1);
+          this.attributeWall(m, b, c, level, normal, emit, depth + 1);
         } else if (longest === bc) {
           const m = b.clone().add(c).multiplyScalar(0.5);
-          this.attributeWall(a, b, m, level, emit, depth + 1);
-          this.attributeWall(a, m, c, level, emit, depth + 1);
+          this.attributeWall(a, b, m, level, normal, emit, depth + 1);
+          this.attributeWall(a, m, c, level, normal, emit, depth + 1);
         } else {
           const m = c.clone().add(a).multiplyScalar(0.5);
-          this.attributeWall(a, b, m, level, emit, depth + 1);
-          this.attributeWall(m, b, c, level, emit, depth + 1);
+          this.attributeWall(a, b, m, level, normal, emit, depth + 1);
+          this.attributeWall(m, b, c, level, normal, emit, depth + 1);
         }
         return;
       }
     }
 
-    this.emitPiece(a, b, c, here, level, emit);
+    this.emitPiece(a, b, c, here, level, normal, emit);
   }
 
   /**
@@ -913,16 +914,44 @@ export class RoomFill {
     c: THREE.Vector3,
     here: number,
     level: string | null,
+    normal: THREE.Vector3,
     emit: (triangle: readonly THREE.Vector3[], slot: number, isWall: boolean) => void,
   ): void {
     if (here >= 0) emit([a, b, c], here, true);
 
-    // How far a copy could possibly be worth making: the piece's own size plus
-    // the feather. Used to reject most rooms without measuring anything.
+    this.forEachRoomReached(a, b, c, level, here, normal, (slot) =>
+      emit([a, b, c], slot, true),
+    );
+  }
+
+  /**
+   * Every room this piece of wall reaches into, other than the one it stands in.
+   *
+   * Measured a few centimetres along the face's own normal, and that is the
+   * whole of it. A wall is ten centimetres thick and the fade is fifteen, so
+   * asked where they *are*, the two faces of a shared wall are each inside the
+   * other's fade -- and copying across that gap is not a cross-fade at all, it
+   * is a room lighting the far side of the wall it stops at. Which is light
+   * through a wall, the complaint this feature has already earned once.
+   *
+   * Stepping along the normal first asks the question that actually matters:
+   * is that room on the side this face looks at? Along a shared wall the
+   * neighbour is behind it and is not copied. Where one room's stretch of a
+   * face gives way to the next room's, the neighbour is in front of it and is
+   * -- which is exactly the junction the fade exists for.
+   */
+  private forEachRoomReached(
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+    c: THREE.Vector3,
+    level: string | null,
+    here: number,
+    normal: THREE.Vector3,
+    visit: (slot: number) => void,
+  ): void {
     const middle = middleOf(a, b, c);
-    const reach =
-      WALL_BOUNDS_FEATHER_M +
-      Math.max(a.distanceTo(middle), b.distanceTo(middle), c.distanceTo(middle));
+    const size = Math.max(a.distanceTo(middle), b.distanceTo(middle), c.distanceTo(middle));
+    const reach = WALL_BOUNDS_FEATHER_M + size;
 
     for (let slot = 0; slot < this.shapes.length; slot += 1) {
       if (slot === here) continue;
@@ -932,14 +961,29 @@ export class RoomFill {
       if (middle.x < shape.minX - reach || middle.x > shape.maxX + reach) continue;
       if (middle.z < shape.minZ - reach || middle.z > shape.maxZ + reach) continue;
 
-      // Any corner within the feather is enough: a large piece reaching into
-      // the fade band by one edge still has to carry that band.
+      // Any corner within the feather is enough: a piece reaching into the fade
+      // band by one edge still has to carry that band.
       const near =
-        insideDistance(shape, a.x, a.z) > -WALL_BOUNDS_FEATHER_M ||
-        insideDistance(shape, b.x, b.z) > -WALL_BOUNDS_FEATHER_M ||
-        insideDistance(shape, c.x, c.z) > -WALL_BOUNDS_FEATHER_M;
-      if (near) emit([a, b, c], slot, true);
+        this.facing(shape, a, normal) > -WALL_BOUNDS_FEATHER_M ||
+        this.facing(shape, b, normal) > -WALL_BOUNDS_FEATHER_M ||
+        this.facing(shape, c, normal) > -WALL_BOUNDS_FEATHER_M;
+      if (!near) continue;
+
+      // …and the piece as a whole has to be near, not merely touching with one
+      // corner. The copy is shaded by interpolating the distance across the
+      // triangle, which only approximates the real field while the triangle is
+      // small; a piece whose middle is far outside would carry a lit room well
+      // past its own wall however near one of its corners happens to be.
+      if (this.facing(shape, middle, normal) < -(WALL_BOUNDS_FEATHER_M + WALL_MIN_CELL_M)) continue;
+
+      visit(slot);
     }
+  }
+
+  /** How far into `shape` a point on a face lies, looked at from that face. */
+  private facing(shape: RoomShape, point: THREE.Vector3, normal: THREE.Vector3): number {
+    const probe = scratchProbe.copy(point).addScaledVector(normal, WALL_PROBE_INSET_M);
+    return insideDistance(shape, probe.x, probe.z);
   }
 
   /** The room at a corner, asked a few centimetres in. See WALL_PROBE_INSET_M. */
