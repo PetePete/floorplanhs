@@ -363,9 +363,12 @@ export class RenderCore implements RenderContext {
   }
 
   /**
-   * `render.toneMapping`. Applies to both render paths: the composer's
-   * `OutputPass` reads these same two renderer fields, which is what keeps the
-   * card looking identical at every quality tier.
+   * `render.toneMapping`.
+   *
+   * The scene renders straight to the canvas, which is sRGB. There is no
+   * composer and no linear target, so nothing converts a fragment on the way
+   * out: tone mapping and the colour-space encode happen inside each material,
+   * and a shader we write ourselves has to ask for both.
    */
   private applyToneMapping(): void {
     const mode = this.renderConfig.toneMapping;

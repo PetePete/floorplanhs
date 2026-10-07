@@ -462,6 +462,13 @@ void main() {
     fill / level * fpWashTint,
     clamp(level * shaped, 0.0, 1.0) * fpWashOpacity * facing * surface
   );
+
+  // A lamp's colour arrives linear and the canvas wants sRGB. three.js writes
+  // that conversion into its own materials through this include and nowhere
+  // else, so a hand-written shader that leaves it out is not merely a little
+  // dark: the lower half of the curve is squeezed hardest, green and blue lose
+  // far more of themselves than red does, and warm white comes out orange.
+  #include <colorspace_fragment>
 }
 `;
 

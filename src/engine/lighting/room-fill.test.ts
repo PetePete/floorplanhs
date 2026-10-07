@@ -425,6 +425,19 @@ describe('fill overlay', () => {
     fill.dispose();
   });
 
+  it('encodes its colour on the way out, like every other material', () => {
+    // The renderer draws straight to an sRGB canvas: no composer, no linear
+    // target, nothing that converts a fragment afterwards. three.js puts that
+    // conversion into its own materials through this include and nowhere else,
+    // so leaving it out of a hand-written shader is not a small darkening --
+    // the colour arrives linear, the steep lower half of the curve costs green
+    // and blue far more than red, and a warm white lamp washes the room orange.
+    const fill = fresh();
+    const material = overlay(fill)!.material as THREE.ShaderMaterial;
+    expect(material.fragmentShader).toContain('#include <colorspace_fragment>');
+    fill.dispose();
+  });
+
   it('takes the overlay away again on dispose', () => {
     const fill = fresh();
     const mesh = overlay(fill)!;
