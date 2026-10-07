@@ -9,6 +9,7 @@ import {
 import {
   insideDistance,
   WALL_BOUNDS_FEATHER_M,
+  WASH_HUE_KEEP,
   MAX_POOLS,
   MAX_ROOMS,
   outlineOf,
@@ -435,6 +436,21 @@ describe('fill overlay', () => {
     const fill = fresh();
     const material = overlay(fill)!.material as THREE.ShaderMaterial;
     expect(material.fragmentShader).toContain('#include <colorspace_fragment>');
+    fill.dispose();
+  });
+
+  it('takes the lamp hue half-way to white before painting with it', () => {
+    // Without this a warm bulb reads as paint rather than as light: the hue is
+    // normalised on its brightest channel, so red is pinned at 1 and the drawing
+    // -- unlike a photograph, and unlike the eye looking at a real room -- has
+    // nothing to white-balance it against. Asserted on the shader because that
+    // is where the mix happens; the figure itself is a look and will be retuned.
+    const fill = fresh();
+    const material = overlay(fill)!.material as THREE.ShaderMaterial;
+    expect(material.fragmentShader).toContain('mix(vec3(1.0), fill / level,');
+    // …and a mix that keeps all of it, or none, is not one.
+    expect(WASH_HUE_KEEP).toBeGreaterThan(0);
+    expect(WASH_HUE_KEEP).toBeLessThan(1);
     fill.dispose();
   });
 

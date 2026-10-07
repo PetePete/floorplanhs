@@ -288,6 +288,25 @@ const WASH_ON_DARK = { opacity: 0.3, tint: 1 };
 const WASH_ON_LIGHT = { opacity: 0.46, tint: 0.5 };
 
 /**
+ * How much of a lamp's own hue the wash keeps, against white.
+ *
+ * A lamp's colour is normalised on its brightest channel, so whatever the bulb
+ * is, red comes out at 1 and the other two carry the whole difference. For a
+ * warm bulb that is a deeply saturated orange: 2900 K lands on rgb(255,174,103)
+ * and an orange-tinted one on rgb(255,157,71). Photographed, that is simply
+ * what the room looks like, because the eye white-balances the whole picture.
+ * The drawing gives it nothing to balance against -- the ambient stays neutral
+ * and the walls stay white -- so the full chroma reads as paint on the floor
+ * rather than as a lamp being on.
+ *
+ * Halfway to white keeps the warmth and drops the colour: the same two lamps
+ * become rgb(255,219,198) and rgb(255,213,193), and a cool bulb stays
+ * recognisably cool. The hue that is left still separates one room from the
+ * next, which is what the wash is for.
+ */
+export const WASH_HUE_KEEP = 0.5;
+
+/**
  * Floor faces pointing away from the camera are drawn at a fraction of that. A
  * room is a box seen from outside: without this you look through the near
  * wall's back face *and* the far wall's front face and every room reads as
@@ -457,9 +476,11 @@ void main() {
 
   float facing = towards > 0.0 ? 1.0 : ${WASH_BACKFACE};
   float surface = wall ? ${WASH_WALL_SCALE} * fpWallMix * bounded * turned : 1.0;
-  // Normalise the hue out of the level so a dim lamp tints rather than greys.
+  // Normalise the hue out of the level so a dim lamp tints rather than greys,
+  // and take it half-way to white on the way past. See WASH_HUE_KEEP.
+  vec3 hue = mix(vec3(1.0), fill / level, ${WASH_HUE_KEEP.toFixed(2)});
   gl_FragColor = vec4(
-    fill / level * fpWashTint,
+    hue * fpWashTint,
     clamp(level * shaped, 0.0, 1.0) * fpWashOpacity * facing * surface
   );
 
