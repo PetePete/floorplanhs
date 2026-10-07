@@ -923,6 +923,96 @@ describe('wall bounds', () => {
     expect(material.depthWrite).toBe(false);
     fill.dispose();
   });
+
+  /**
+   * The wall triangles standing in one vertical plane, grouped by the room slot
+   * stamped on them, and how far each group runs along the plane's free
+   * horizontal axis. A copy handed to a second room is a second group in the
+   * same plane, which is what makes both questions below readable off it.
+   */
+  function faceSpans(
+    fill: RoomFill,
+    axis: 'x' | 'z',
+    at: number,
+  ): Map<number, { min: number; max: number }> {
+    const mesh = overlay(fill);
+    const pos = mesh.geometry.getAttribute('position');
+    const walls = mesh.geometry.getAttribute('fpWall');
+    const rooms = mesh.geometry.getAttribute('fpRoom');
+    const across = axis === 'x' ? (i: number) => pos.getX(i) : (i: number) => pos.getZ(i);
+    const along = axis === 'x' ? (i: number) => pos.getZ(i) : (i: number) => pos.getX(i);
+
+    const spans = new Map<number, { min: number; max: number }>();
+    for (let i = 0; i + 2 < pos.count; i += 3) {
+      if (walls.getX(i) < 0.5) continue;
+      const plane = [across(i), across(i + 1), across(i + 2)];
+      if (Math.max(...plane) - Math.min(...plane) > 1e-4) continue;
+      if (Math.abs(plane[0] - at) > 1e-3) continue;
+      const reach = [along(i), along(i + 1), along(i + 2)];
+      const span = spans.get(rooms.getX(i) - 1) ?? { min: Infinity, max: -Infinity };
+      span.min = Math.min(span.min, ...reach);
+      span.max = Math.max(span.max, ...reach);
+      spans.set(rooms.getX(i) - 1, span);
+    }
+    return spans;
+  }
+
+  /** The slot of one side of the two-room fixture, asked at wall height. */
+  function slotOf(fill: RoomFill, side: 'west' | 'east'): number {
+    const [x, , z] = TWO_ROOM_CENTRES[side];
+    return fill.slotAt(x, 1.2, z);
+  }
+
+  // The partition stands on world x = 0 and is 10 cm thick, so each of its
+  // faces is 10 cm outside the room behind it -- inside the 15 cm feather, and
+  // that is why this is where the artefact appeared.
+  const PARTITION_FACES = { west: -0.05, east: 0.05 } as const;
+
+  /** Inner face of the south exterior wall, which both rooms stand on. */
+  const SOUTH_INNER_FACE = -1.9;
+
+  it('hands a face of a shared wall only to the room on the side it looks at', () => {
+    // Measured where a piece of wall *is*, both faces of the partition fall
+    // inside the other room's feather, and a copy across that gap is not a
+    // cross-fade: it is the east room printing its colour on the face the west
+    // room looks at, light straight through a standing wall. On the real house
+    // that was 7.5 m2 of it, at full strength up to 1.24 m outside the room.
+    const fill = fresh();
+    const west = slotOf(fill, 'west');
+    const east = slotOf(fill, 'east');
+    expect(west, 'a slot for the west room').toBeGreaterThanOrEqual(0);
+    expect(east, 'a slot for the east room').toBeGreaterThanOrEqual(0);
+    expect(west).not.toBe(east);
+
+    expect([...faceSpans(fill, 'x', PARTITION_FACES.west).keys()]).toEqual([west]);
+    expect([...faceSpans(fill, 'x', PARTITION_FACES.east).keys()]).toEqual([east]);
+    fill.dispose();
+  });
+
+  it('still carries a room across the junction on a face it shares end to end', () => {
+    // The other half of the same rule, and the reason the probe asks which side
+    // rather than refusing every copy: the inner face of an exterior wall is
+    // one plane that both rooms stand in front of, and where one room's stretch
+    // of it gives way to the next, each has to reach into the other to have
+    // anything to fade over. Refuse the copy here and the fade has nowhere to
+    // happen -- a hard full-brightness edge down the middle of the face.
+    const fill = fresh();
+    const spans = faceSpans(fill, 'z', SOUTH_INNER_FACE);
+    const west = spans.get(slotOf(fill, 'west'));
+    const east = spans.get(slotOf(fill, 'east'));
+    expect(west, 'the west room on the south face').toBeDefined();
+    expect(east, 'the east room on the south face').toBeDefined();
+
+    // Each reaches past its own outline to the far face of the partition, which
+    // is as far as geometry goes: the wall it fades towards is in the way.
+    expect(east!.min, 'the east room reaching west of the partition').toBeLessThanOrEqual(
+      PARTITION_FACES.west + 1e-3,
+    );
+    expect(west!.max, 'the west room reaching east of it').toBeGreaterThanOrEqual(
+      PARTITION_FACES.east - 1e-3,
+    );
+    fill.dispose();
+  });
 });
 
 /* ------------------------------------------------------- the room's outline */
