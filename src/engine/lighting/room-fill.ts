@@ -284,8 +284,8 @@ export interface RoomFillLight {
  * light the hue is deepened and given more weight: the room reads as a richer
  * wash of the light's colour instead of a paler one.
  */
-const WASH_ON_DARK = { opacity: 0.3, tint: 1 };
-const WASH_ON_LIGHT = { opacity: 0.46, tint: 0.5 };
+const WASH_ON_DARK = { opacity: 0.5, tint: 1 };
+const WASH_ON_LIGHT = { opacity: 0.62, tint: 0.5 };
 
 /**
  * How much of a lamp's own hue the wash keeps, against white.
